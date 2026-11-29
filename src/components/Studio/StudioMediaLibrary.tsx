@@ -14,6 +14,7 @@ import {
   saveMediaLibraryItemToFirestore,
   uploadTvVideoAsset
 } from '../../services/firebaseContentService';
+import { buildApiUrl } from '../../services/api';
 import { extractYouTubeVideoId, HoldYouTubePlayer } from '../Common/HoldYouTubePlayer';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import {
@@ -375,20 +376,30 @@ export const StudioMediaLibrary: React.FC<StudioMediaLibraryProps> = ({
 
       if (playNow) {
         const patch: Partial<TvScreenConfig> = {
+          enabled: true,
           playlist: nextPlaylist,
           playbackStopped: false,
           playNowItemId: targetId,
-          playNowNonce: Date.now(),
-          ...(liveMatchActive ? { enabled: true } : {})
+          playNowNonce: Date.now()
         };
         const msg = liveMatchActive
           ? `"${item.title}" ab Live TV Card aur Standby Broadcast par chal rahi hai!`
-          : `"${item.title}" ab Standby Broadcast screen par chal rahi hai!`;
+          : `"${item.title}" ab Broadcast TV Standby screen par chal rahi hai!`;
         await onUpdateTvScreen(patch, msg);
         notify(msg, 'success');
       } else {
-        const msg = `"${item.title}" Standby Playlist mein add ho gayi!`;
-        await onUpdateTvScreen({ playlist: nextPlaylist, playbackStopped: false }, msg);
+        const msg = `"${item.title}" Standby Playlist mein add ho gayi aur TV Screen ON hai!`;
+        await onUpdateTvScreen(
+          {
+            enabled: true,
+            playlist: nextPlaylist,
+            playbackStopped: false,
+            ...(standbyPlaylist.length === 0
+              ? { playNowItemId: targetId, playNowNonce: Date.now() }
+              : {})
+          },
+          msg
+        );
         notify(msg, 'success');
       }
     } catch (err: any) {
@@ -770,7 +781,11 @@ export const StudioMediaLibrary: React.FC<StudioMediaLibraryProps> = ({
                   />
                 ) : (
                   <video
-                    src={formValidationPreview.url}
+                    src={
+                      formValidationPreview.url.startsWith('/')
+                        ? buildApiUrl(formValidationPreview.url)
+                        : formValidationPreview.url
+                    }
                     controls
                     playsInline
                     className="w-full h-full object-contain"
@@ -1021,9 +1036,10 @@ export const StudioMediaLibrary: React.FC<StudioMediaLibraryProps> = ({
                         />
                       ) : (
                         <video
-                          src={item.url}
+                          src={item.url.startsWith('/') ? buildApiUrl(item.url) : item.url}
                           controls
                           autoPlay
+                          muted
                           playsInline
                           className="w-full h-full object-contain"
                         />

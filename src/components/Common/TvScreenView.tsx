@@ -4,7 +4,7 @@ import { buildApiUrl } from '../../services/api';
 import { NoMatchAnimation } from './NoMatchAnimation';
 import { HoldYouTubePlayer, extractYouTubeVideoId } from './HoldYouTubePlayer';
 import { LiveSportsNewsChannel } from './LiveSportsNewsChannel';
-import { Volume2, VolumeX, ExternalLink } from 'lucide-react';
+import { Volume2, VolumeX, ExternalLink, Play, RotateCcw, AlertTriangle } from 'lucide-react';
 
 interface TvScreenViewProps {
   tvScreen?: TvScreenConfig | null;
@@ -13,6 +13,18 @@ interface TvScreenViewProps {
   embedded?: boolean;
   hasLiveMatch?: boolean;
   onAdPlaybackChange?: (isAdPlaying: boolean) => void;
+  onVideoPlaybackError?: (
+    videoElement: HTMLVideoElement | null,
+    context: {
+      itemId?: string;
+      title?: string;
+      rawUrl: string;
+      effectiveSrc: string;
+      stage: number;
+      playRejectionName?: string;
+      playRejectionMessage?: string;
+    }
+  ) => void;
 }
 
 type PlaybackMode = 'idle' | 'ad' | 'gap';
@@ -59,13 +71,36 @@ function isLiveNewsChannelItem(item?: TvPlaylistItem | null): boolean {
   return /(?:[?&]view=news-tv|live-sports-news|cricket-news-tv)/i.test(item.url || '');
 }
 
+function looksLikeDirectVideoUrl(rawUrl?: string): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return false;
+  const pathPart = trimmed.split(/[?#]/)[0];
+  let decodedPath = pathPart;
+  try {
+    decodedPath = decodeURIComponent(pathPart);
+  } catch {}
+  return /\.(mp4|webm|ogg|ogv|mov|m4v|mkv|3gp|avi|ts)$/i.test(decodedPath);
+}
+
+function resolveEffectiveMediaType(
+  item?: TvPlaylistItem | null
+): TvPlaylistItem['mediaType'] | null {
+  if (!item) return null;
+  if (item.mediaType === 'video') return 'video';
+  if (item.mediaType === 'embed' && looksLikeDirectVideoUrl(item.url)) {
+    return 'video';
+  }
+  return item.mediaType;
+}
+
 export const TvScreenView: React.FC<TvScreenViewProps> = ({
   tvScreen,
   nextMatch,
   variant,
   embedded = false,
   hasLiveMatch = false,
-  onAdPlaybackChange
+  onAdPlaybackChange,
+  onVideoPlaybackError
 }) => {
   const isMobile = variant === 'mobile';
   const isObs = variant === 'obs';
@@ -86,10 +121,14 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
   const [currentIdx, setCurrentIdx] = useState<number>(0);
   const [playNonceCounter, setPlayNonceCounter] = useState<number>(0);
   const [isVideoMuted, setIsVideoMuted] = useState<boolean>(true);
+  const [videoFallbackStage, setVideoFallbackStage] = useState<number>(0);
+  const [videoAutoplayBlocked, setVideoAutoplayBlocked] = useState<boolean>(false);
+  const [videoPlaybackFailed, setVideoPlaybackFailed] = useState<boolean>(false);
   const hasUserUnmutedRef = useRef<boolean>(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const failedIdsRef = useRef<Set<string>>(new Set());
   const pendingNextIdxRef = useRef<number>(0);
   const prevStopRef = useRef<boolean>(playbackStopped);
@@ -99,6 +138,10 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
+    }
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
     }
   }, []);
 
@@ -243,31 +286,133 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
     advanceToNext(true);
   }, [currentItem, advanceToNext]);
 
+  const effectiveMediaType = resolveEffectiveMediaType(currentItem);
+
+  const effectiveVideoSrc = useMemo(() => {
+    if (!currentItem || effectiveMediaType !== 'video') return '';
+    const trimmed = (currentItem.url || '').trim();
+    const resolved = resolveMediaUrl(trimmed);
+    if (videoFallbackStage === 1 && trimmed.startsWith('/') && trimmed !== resolved) {
+      return trimmed;
+    }
+    return resolved;
+  }, [currentItem, effectiveMediaType, videoFallbackStage]);
+
+  // Reset per-item video error/retry flags whenever the active item or play nonce changes
+  useEffect(() => {
+    setVideoFallbackStage(0);
+    setVideoAutoplayBlocked(false);
+    setVideoPlaybackFailed(false);
+  }, [currentItem?.id, currentItem?.url, playNonceCounter]);
+
+  const attemptVideoPlay = useCallback(() => {
+    const v = videoRef.current;
+    if (!v || !v.isConnected || !currentItem || effectiveMediaType !== 'video' || playbackStopped || videoPlaybackFailed) {
+      return;
+    }
+    if (!v.paused && !v.ended && v.readyState >= 2) {
+      return;
+    }
+
+    const isBenignPlayInterruption = (err: unknown, vid: HTMLVideoElement): boolean => {
+      const name = String((err as any)?.name || '');
+      const msg = String((err as any)?.message || '').toLowerCase();
+      return (
+        !vid.isConnected ||
+        name === 'AbortError' ||
+        msg.includes('removed from the document') ||
+        msg.includes('interrupted by a new load request') ||
+        msg.includes('interrupted because the media')
+      );
+    };
+
+    v.muted = isVideoMuted;
+    v.defaultMuted = isVideoMuted;
+    const playPromise = v.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => {
+          setVideoAutoplayBlocked(false);
+        })
+        .catch((err) => {
+          if (isBenignPlayInterruption(err, v)) {
+            return;
+          }
+          if (!v.muted) {
+            v.muted = true;
+            v.defaultMuted = true;
+            hasUserUnmutedRef.current = false;
+            setIsVideoMuted(true);
+            v.play()
+              .then(() => setVideoAutoplayBlocked(false))
+              .catch((fallbackErr) => {
+                if (isBenignPlayInterruption(fallbackErr, v)) {
+                  return;
+                }
+                setVideoAutoplayBlocked(true);
+                if (fallbackErr?.name && fallbackErr.name !== 'NotAllowedError') {
+                  onVideoPlaybackError?.(v, {
+                    itemId: currentItem?.id,
+                    title: currentItem?.title,
+                    rawUrl: (currentItem?.url || '').trim(),
+                    effectiveSrc: effectiveVideoSrc,
+                    stage: videoFallbackStage,
+                    playRejectionName: fallbackErr?.name,
+                    playRejectionMessage: fallbackErr?.message
+                  });
+                }
+              });
+          } else if (err?.name === 'NotAllowedError') {
+            setVideoAutoplayBlocked(true);
+          } else {
+            onVideoPlaybackError?.(v, {
+              itemId: currentItem?.id,
+              title: currentItem?.title,
+              rawUrl: (currentItem?.url || '').trim(),
+              effectiveSrc: effectiveVideoSrc,
+              stage: videoFallbackStage,
+              playRejectionName: err?.name,
+              playRejectionMessage: err?.message
+            });
+          }
+        });
+    }
+  }, [currentItem, effectiveMediaType, effectiveVideoSrc, playbackStopped, videoPlaybackFailed, isVideoMuted, videoFallbackStage, onVideoPlaybackError]);
+
+  // Sync DOM muted property & actively invoke play() when video element mounts or source updates
+  useEffect(() => {
+    if (mode !== 'ad' || !currentItem || effectiveMediaType !== 'video' || playbackStopped || videoPlaybackFailed) {
+      return;
+    }
+    attemptVideoPlay();
+  }, [mode, currentItem, effectiveMediaType, effectiveVideoSrc, playNonceCounter, playbackStopped, videoPlaybackFailed, attemptVideoPlay]);
+
   // Ad / Recorded Media duration timer
   useEffect(() => {
     clearTimers();
     if (mode !== 'ad' || !currentItem || playbackStopped) return;
 
     // Keep user's explicit unmute preference across loops; otherwise start muted for autoplay compliance
-    if (currentItem.mediaType === 'video') {
+    if (effectiveMediaType === 'video') {
       setIsVideoMuted(!hasUserUnmutedRef.current);
     }
 
     // Validate YouTube item immediately
-    if (currentItem.mediaType === 'youtube' && !extractYouTubeVideoId(currentItem.url)) {
+    if (effectiveMediaType === 'youtube' && !extractYouTubeVideoId(currentItem.url)) {
       handleCurrentItemError();
       return;
     }
 
-    // Keep pinned dashboard-selected URL or single live stream steady without periodic reload/rotation
+    // Keep pinned dashboard-selected URL or single continuous video/stream steady without periodic reload/rotation
     const isPinnedToggleStream = !loopEnabled && Boolean((tvScreen?.playNowItemId || '').trim());
     const isSingleSteadyStream =
       playlist.length === 1 &&
       loopEnabled &&
       !batBallBetweenAds &&
-      (currentItem.mediaType === 'youtube' ||
-        currentItem.mediaType === 'embed' ||
-        currentItem.mediaType === 'news_feed');
+      (effectiveMediaType === 'video' ||
+        effectiveMediaType === 'youtube' ||
+        effectiveMediaType === 'embed' ||
+        effectiveMediaType === 'news_feed');
 
     if (isPinnedToggleStream || isSingleSteadyStream) {
       return clearTimers;
@@ -279,7 +424,7 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
     }, durationMs);
 
     return clearTimers;
-  }, [mode, currentItem, playNonceCounter, playbackStopped, playlist.length, loopEnabled, batBallBetweenAds, tvScreen?.playNowItemId, clearTimers, advanceToNext, handleCurrentItemError]);
+  }, [mode, currentItem, effectiveMediaType, playNonceCounter, playbackStopped, playlist.length, loopEnabled, batBallBetweenAds, tvScreen?.playNowItemId, clearTimers, advanceToNext, handleCurrentItemError]);
 
   // Gap ("Bat-Ball between ads") timer
   useEffect(() => {
@@ -313,18 +458,13 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
 
   const handleVideoLoadedMetadata = () => {
     const v = videoRef.current;
-    if (!v || !currentItem || currentItem.mediaType !== 'video' || playbackStopped) return;
-    // If browser blocks unmuted autoplay after user unmuted, gracefully fall back to muted play
-    if (!v.muted) {
-      v.play().catch(() => {
-        v.muted = true;
-        hasUserUnmutedRef.current = false;
-        setIsVideoMuted(true);
-        v.play().catch(() => {});
-      });
-    }
+    if (!v || !currentItem || effectiveMediaType !== 'video' || playbackStopped) return;
+    attemptVideoPlay();
+
     const isPinnedToggleStream = !loopEnabled && Boolean((tvScreen?.playNowItemId || '').trim());
-    if (isPinnedToggleStream) return;
+    const isSingleContinuousVideo = playlist.length === 1 && loopEnabled && !batBallBetweenAds;
+    if (isPinnedToggleStream || isSingleContinuousVideo) return;
+
     const naturalSec = Number(v.duration);
     const configuredSec = Math.max(3, Math.min(600, Number(currentItem.durationSec) || 10));
     if (Number.isFinite(naturalSec) && naturalSec > configuredSec) {
@@ -334,6 +474,67 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
         advanceToNext(false);
       }, safeCapSec * 1000);
     }
+  };
+
+  const handleVideoError = () => {
+    const v = videoRef.current;
+    const rawUrl = (currentItem?.url || '').trim();
+    const resolved = resolveMediaUrl(rawUrl);
+    console.warn('[TvScreenView] HTML5 video playback error:', {
+      itemId: currentItem?.id,
+      url: rawUrl,
+      src: effectiveVideoSrc,
+      currentSrc: v?.currentSrc || '',
+      networkState: v?.networkState ?? null,
+      stage: videoFallbackStage,
+      errorCode: v?.error?.code ?? null,
+      errorMessage: v?.error?.message || ''
+    });
+
+    onVideoPlaybackError?.(v, {
+      itemId: currentItem?.id,
+      title: currentItem?.title,
+      rawUrl,
+      effectiveSrc: effectiveVideoSrc,
+      stage: videoFallbackStage
+    });
+
+    if (videoFallbackStage === 0) {
+      const willSwitchToSameOrigin = rawUrl.startsWith('/') && rawUrl !== resolved;
+      setVideoFallbackStage(1);
+      if (!willSwitchToSameOrigin) {
+        retryTimerRef.current = setTimeout(() => {
+          const vid = videoRef.current;
+          if (vid) {
+            vid.load();
+            attemptVideoPlay();
+          }
+        }, 600);
+      }
+      return;
+    }
+
+    if (currentItem && playlist.length > 1) {
+      const hasOtherPlayable = playlist.some(
+        (p) => p.id !== currentItem.id && !failedIdsRef.current.has(p.id)
+      );
+      if (hasOtherPlayable) {
+        handleCurrentItemError();
+        return;
+      }
+    }
+
+    clearTimers();
+    setVideoPlaybackFailed(true);
+  };
+
+  const handleManualVideoRetry = () => {
+    if (!currentItem) return;
+    failedIdsRef.current.delete(currentItem.id);
+    setVideoPlaybackFailed(false);
+    setVideoAutoplayBlocked(false);
+    setVideoFallbackStage(0);
+    setPlayNonceCounter((c) => c + 1);
   };
 
   const sponsorName = (tvScreen?.sponsorName || '').trim();
@@ -395,7 +596,7 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
                 </div>
               ) : (
                 <>
-                  {currentItem.mediaType === 'image' && (
+                  {effectiveMediaType === 'image' && (
                     <img
                       src={resolveMediaUrl(currentItem.url)}
                       alt={currentItem.title || 'Sponsored Broadcast'}
@@ -405,46 +606,100 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
                     />
                   )}
 
-                  {currentItem.mediaType === 'video' && (
+                  {effectiveMediaType === 'video' && (
                     <>
                       <video
                         ref={videoRef}
-                        src={resolveMediaUrl(currentItem.url)}
+                        src={effectiveVideoSrc || undefined}
                         autoPlay
-                        loop={!loopEnabled && Boolean((tvScreen?.playNowItemId || '').trim())}
+                        loop={
+                          (playlist.length === 1 && loopEnabled && !batBallBetweenAds) ||
+                          (!loopEnabled && Boolean((tvScreen?.playNowItemId || '').trim()))
+                        }
                         muted={isVideoMuted}
                         playsInline
                         preload="auto"
                         onLoadedMetadata={handleVideoLoadedMetadata}
+                        onCanPlay={attemptVideoPlay}
+                        onPlaying={() => {
+                          setVideoAutoplayBlocked(false);
+                          setVideoPlaybackFailed(false);
+                        }}
                         onEnded={() => {
-                          if (!loopEnabled && Boolean((tvScreen?.playNowItemId || '').trim())) return;
+                          if (
+                            (playlist.length === 1 && loopEnabled && !batBallBetweenAds) ||
+                            (!loopEnabled && Boolean((tvScreen?.playNowItemId || '').trim()))
+                          ) {
+                            return;
+                          }
                           advanceToNext(false);
                         }}
-                        onError={handleCurrentItemError}
+                        onError={handleVideoError}
                         className="w-full h-full object-contain bg-black"
                       />
-                      <button
-                        type="button"
-                        onClick={handleToggleHtml5Sound}
-                        aria-label={isVideoMuted ? 'Sound ON karein' : 'Sound Mute karein'}
-                        className="pointer-events-auto absolute bottom-2.5 right-2.5 z-20 min-h-[44px] px-3.5 rounded-full bg-black/75 hover:bg-black/90 active:scale-95 backdrop-blur-md border border-white/25 text-white font-score font-bold text-xs flex items-center gap-1.5 shadow-lg transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
-                      >
-                        {isVideoMuted ? (
-                          <>
-                            <VolumeX className="w-4 h-4 text-amber-300" />
-                            <span>Sound ON</span>
-                          </>
-                        ) : (
-                          <>
-                            <Volume2 className="w-4 h-4 text-emerald-400" />
-                            <span>Muted</span>
-                          </>
-                        )}
-                      </button>
+
+                      {videoAutoplayBlocked && !videoPlaybackFailed && (
+                        <div className="pointer-events-auto absolute inset-0 z-20 flex items-center justify-center bg-black/55 backdrop-blur-xs">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setVideoAutoplayBlocked(false);
+                              attemptVideoPlay();
+                            }}
+                            className="px-5 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-black text-sm flex items-center gap-2 shadow-2xl transition"
+                          >
+                            <Play className="w-5 h-5 fill-current" />
+                            <span>Tap to Play Video</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {videoPlaybackFailed && (
+                        <div className="pointer-events-auto absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-slate-950/92 px-4 text-center">
+                          <AlertTriangle className="w-8 h-8 text-amber-400" />
+                          <div className="space-y-1 max-w-md">
+                            <p className="text-sm font-black text-white">
+                              Video load ya decode nahi ho saki
+                            </p>
+                            <p className="text-xs text-slate-300 break-all">
+                              {currentItem.title || currentItem.url}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleManualVideoRetry}
+                            className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-lg transition"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Retry Video</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {!videoPlaybackFailed && (
+                        <button
+                          type="button"
+                          onClick={handleToggleHtml5Sound}
+                          aria-label={isVideoMuted ? 'Sound ON karein' : 'Sound Mute karein'}
+                          className="pointer-events-auto absolute bottom-2.5 right-2.5 z-20 min-h-[44px] px-3.5 rounded-full bg-black/75 hover:bg-black/90 active:scale-95 backdrop-blur-md border border-white/25 text-white font-score font-bold text-xs flex items-center gap-1.5 shadow-lg transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                        >
+                          {isVideoMuted ? (
+                            <>
+                              <VolumeX className="w-4 h-4 text-amber-300" />
+                              <span>Sound ON</span>
+                            </>
+                          ) : (
+                            <>
+                              <Volume2 className="w-4 h-4 text-emerald-400" />
+                              <span>Muted</span>
+                            </>
+                          )}
+                        </button>
+                      )}
                     </>
                   )}
 
-                  {currentItem.mediaType === 'youtube' && (
+                  {effectiveMediaType === 'youtube' && (
                     <div className="pointer-events-auto w-full h-full">
                       <HoldYouTubePlayer
                         videoUrls={[currentItem.url]}
@@ -458,7 +713,7 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
                     </div>
                   )}
 
-                  {currentItem.mediaType === 'embed' && (() => {
+                  {effectiveMediaType === 'embed' && (() => {
                     const safeEmbedUrl = resolveSafeEmbedUrl(currentItem.url);
                     if (!safeEmbedUrl) return null;
                     return (

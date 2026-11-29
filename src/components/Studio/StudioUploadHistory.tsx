@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  Download,
   FileWarning,
   History,
   Repeat,
@@ -123,6 +124,18 @@ function getDiagnosticHint(errorCode: string, httpStatus?: number): string | nul
   return null;
 }
 
+function escapeCsvCell(value: unknown, sanitizeFormula = true): string {
+  if (value === null || value === undefined) return '';
+  let str = String(value);
+  if (sanitizeFormula && /^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 export const StudioUploadHistory: React.FC<StudioUploadHistoryProps> = ({
   isOpen,
   onToggleOpen,
@@ -135,6 +148,7 @@ export const StudioUploadHistory: React.FC<StudioUploadHistoryProps> = ({
   const [selectedCodeFilter, setSelectedCodeFilter] = useState<string | null>(null);
   const [expandedEntryId, setExpandedEntryId] = useState<string | null>(null);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [exportedCsv, setExportedCsv] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
@@ -251,6 +265,66 @@ export const StudioUploadHistory: React.FC<StudioUploadHistoryProps> = ({
     } catch {}
   };
 
+  const handleExportCsv = () => {
+    const rowsToExport = visibleEntries.length > 0 ? visibleEntries : entries;
+    if (rowsToExport.length === 0) return;
+
+    const headers = [
+      'Timestamp (ISO)',
+      'Local Time',
+      'File Name',
+      'File Size (MB)',
+      'File Size (Bytes)',
+      'Media Kind',
+      'Source',
+      'Error Code',
+      'HTTP Status',
+      'HTTP Status Text',
+      'Firebase Code',
+      'Endpoint',
+      'Error Message',
+      'Response Snippet'
+    ];
+
+    const csvRows = [
+      headers.map((h) => escapeCsvCell(h, false)).join(','),
+      ...rowsToExport.map((e) =>
+        [
+          escapeCsvCell(new Date(e.timestamp).toISOString(), false),
+          escapeCsvCell(formatTimestamp(e.timestamp), false),
+          escapeCsvCell(e.fileName),
+          escapeCsvCell(e.fileSizeMb, false),
+          escapeCsvCell(e.fileSizeBytes, false),
+          escapeCsvCell(e.mediaKind),
+          escapeCsvCell(e.source),
+          escapeCsvCell(e.errorCode),
+          escapeCsvCell(e.httpStatus ?? '', false),
+          escapeCsvCell(e.httpStatusText ?? ''),
+          escapeCsvCell(e.firebaseCode ?? ''),
+          escapeCsvCell(e.endpoint ?? ''),
+          escapeCsvCell(e.message),
+          escapeCsvCell(e.responseSnippet ?? '')
+        ].join(',')
+      )
+    ];
+
+    try {
+      const csvContent = `\uFEFF${csvRows.join('\r\n')}`;
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `upload-failure-logs-${stamp}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      setExportedCsv(true);
+      window.setTimeout(() => setExportedCsv(false), 1800);
+    } catch {}
+  };
+
   const handleClearHistory = () => {
     clearFailedUploadHistory();
     setSelectedCodeFilter(null);
@@ -337,6 +411,25 @@ export const StudioUploadHistory: React.FC<StudioUploadHistoryProps> = ({
                   Server-Side ({serverErrorCount})
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/45 text-[11px] font-bold text-emerald-200 flex items-center gap-1"
+                title="Download failed upload logs as a CSV file"
+              >
+                {exportedCsv ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Exported</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export Logs</span>
+                  </>
+                )}
+              </button>
 
               <button
                 type="button"

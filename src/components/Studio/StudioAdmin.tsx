@@ -277,6 +277,7 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
   tvScreenRef.current = tvScreen;
   const siteSettingsRef = React.useRef<MonetizationConfig | null>(siteSettings);
   siteSettingsRef.current = siteSettings;
+  const tvSaveQueueRef = React.useRef<Promise<void>>(Promise.resolve());
   const tvPlaylistItems = tvScreen.playlist || [];
   const matchedTvIdx = tvScreen.playNowItemId
     ? tvPlaylistItems.findIndex((item) => item.id === tvScreen.playNowItemId)
@@ -506,8 +507,9 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
     successText: string
   ) => {
     if (!isAuthorized) return;
-    const mergedCurrent = mergeMonetization(siteSettings)?.broadcastSettings;
-    const currentSettings = mergedCurrent || siteSettings?.broadcastSettings || {
+    const latestSiteSettings = siteSettingsRef.current;
+    const mergedCurrent = mergeMonetization(latestSiteSettings)?.broadcastSettings;
+    const currentSettings = mergedCurrent || latestSiteSettings?.broadcastSettings || {
       animationsEnabled: true,
       breakScreen: { active: false, type: 'drinks' as const, subtitle: '' },
       winProbabilityEnabled: true,
@@ -538,86 +540,138 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
       },
       adminPin
     );
+    siteSettingsRef.current = updated;
+    if (updated?.broadcastSettings?.tvScreen) {
+      tvScreenRef.current = updated.broadcastSettings.tvScreen;
+    }
     setSiteSettings(updated);
     setBackupMonetization(updated);
+
+    let cloudSynced = false;
     if (isFirebaseAdmin) {
-      await saveSiteConfigToFirestore(updated);
+      try {
+        await saveSiteConfigToFirestore(updated);
+        cloudSynced = true;
+      } catch (cloudErr: any) {
+        console.warn('[StudioAdmin] Firestore site_config sync warning after server save:', cloudErr);
+      }
     }
     setStatusMessage({
-      text: isFirebaseAdmin ? `${successText} (Firebase Cloud Synced)` : successText,
+      text: isFirebaseAdmin
+        ? cloudSynced
+          ? `${successText} (Firebase Cloud Synced)`
+          : `${successText} (Saved on Server — Firebase sync retry pending)`
+        : successText,
       type: 'success'
     });
   };
 
-  const updateTvScreenField = async (
+  const updateTvScreenField = (
     patch: Partial<TvScreenConfig>,
     successText: string
-  ) => {
-    if (!isAuthorized || isSavingBroadcastWidget) return;
-    setIsSavingBroadcastWidget(true);
-    try {
-      await persistBroadcastSettings(
-        {
-          tvScreen: {
-            ...tvScreen,
-            ...patch
-          }
-        },
-        successText
-      );
-    } catch (err: any) {
-      setStatusMessage({ text: err?.message || 'TV Screen setting update failed', type: 'error' });
-      throw err;
-    } finally {
-      setIsSavingBroadcastWidget(false);
-    }
+  ): Promise<void> => {
+    if (!isAuthorized) return Promise.resolve();
+    const run = tvSaveQueueRef.current.then(async () => {
+      setIsSavingBroadcastWidget(true);
+      try {
+        const nextTvScreen: TvScreenConfig = {
+          ...tvScreenRef.current,
+          ...patch
+        };
+        tvScreenRef.current = nextTvScreen;
+        await persistBroadcastSettings(
+          {
+            tvScreen: nextTvScreen
+          },
+          successText
+        );
+      } catch (err: any) {
+        setStatusMessage({ text: err?.message || 'TV Screen setting update failed', type: 'error' });
+        throw err;
+      } finally {
+        setIsSavingBroadcastWidget(false);
+      }
+    });
+    tvSaveQueueRef.current = run.catch(() => {});
+    return run;
   };
 
   const handleAppendBatchTvPlaylistItem = React.useCallback(
-    async (newItem: TvPlaylistItem): Promise<{ added: boolean; note?: string }> => {
+    (
+      newItem: TvPlaylistItem,
+      options?: { playNow?: boolean }
+    ): Promise<{ added: boolean; note?: string }> => {
       if (!isAuthorized) {
-        return { added: false, note: 'Admin not authorized' };
+        return Promise.resolve({ added: false, note: 'Admin not authorized' });
       }
-      const latestTv = tvScreenRef.current;
-      const existingPlaylist = Array.isArray(latestTv.playlist) ? latestTv.playlist : [];
-      if (existingPlaylist.length >= 20) {
-        return { added: false, note: 'TV playlist full (20/20)' };
-      }
+      const run = tvSaveQueueRef.current.then(async (): Promise<{ added: boolean; note?: string }> => {
+        const latestTv = tvScreenRef.current;
+        const existingPlaylist = Array.isArray(latestTv.playlist) ? latestTv.playlist : [];
+        if (existingPlaylist.length >= 20) {
+          return { added: false, note: 'TV playlist full (20/20)' };
+        }
 
-      const nextTvScreen: TvScreenConfig = {
-        ...latestTv,
-        playlist: [...existingPlaylist, newItem],
-        playbackStopped: false
-      };
-      tvScreenRef.current = nextTvScreen;
+        const shouldPlayNow =
+          Boolean(options?.playNow) ||
+          !latestTv.enabled ||
+          Boolean(latestTv.playbackStopped) ||
+          existingPlaylist.length === 0 ||
+          !(latestTv.playNowItemId || '').trim();
 
-      const mergedCurrent = mergeMonetization(siteSettingsRef.current)?.broadcastSettings;
-      const currentSettings = mergedCurrent || siteSettingsRef.current?.broadcastSettings || {
-        animationsEnabled: true,
-        breakScreen: { active: false, type: 'drinks' as const, subtitle: '' },
-        winProbabilityEnabled: true,
-        winProbabilityOverride: { enabled: false, battingTeamPct: 50 },
-        obsPanels: { targetPanel: true, winProbabilityBar: true, runRateGraph: true },
-        appDownload: { enabled: true, apkUrl: '', version: '1.0.0' },
-        holdScreen
-      };
+        const nextTvScreen: TvScreenConfig = {
+          ...latestTv,
+          enabled: true,
+          playlist: [...existingPlaylist, newItem],
+          playbackStopped: false,
+          ...(shouldPlayNow
+            ? {
+                playNowItemId: newItem.id,
+                playNowNonce: Date.now()
+              }
+            : {})
+        };
+        tvScreenRef.current = nextTvScreen;
 
-      const updated = await updateMonetizationConfig(
-        {
-          broadcastSettings: {
-            ...currentSettings,
-            tvScreen: nextTvScreen
+        const mergedCurrent = mergeMonetization(siteSettingsRef.current)?.broadcastSettings;
+        const currentSettings = mergedCurrent || siteSettingsRef.current?.broadcastSettings || {
+          animationsEnabled: true,
+          breakScreen: { active: false, type: 'drinks' as const, subtitle: '' },
+          winProbabilityEnabled: true,
+          winProbabilityOverride: { enabled: false, battingTeamPct: 50 },
+          obsPanels: { targetPanel: true, winProbabilityBar: true, runRateGraph: true },
+          appDownload: { enabled: true, apkUrl: '', version: '1.0.0' },
+          holdScreen
+        };
+
+        const updated = await updateMonetizationConfig(
+          {
+            broadcastSettings: {
+              ...currentSettings,
+              tvScreen: nextTvScreen
+            }
+          },
+          adminPin
+        );
+        siteSettingsRef.current = updated;
+        if (updated?.broadcastSettings?.tvScreen) {
+          tvScreenRef.current = updated.broadcastSettings.tvScreen;
+        }
+        setSiteSettings(updated);
+        setBackupMonetization(updated);
+        if (isFirebaseAdmin) {
+          try {
+            await saveSiteConfigToFirestore(updated);
+          } catch (cloudErr: any) {
+            console.warn('[StudioAdmin] Firestore sync warning after batch playlist save:', cloudErr);
           }
-        },
-        adminPin
+        }
+        return { added: true };
+      });
+      tvSaveQueueRef.current = run.then(
+        () => undefined,
+        () => undefined
       );
-      siteSettingsRef.current = updated;
-      setSiteSettings(updated);
-      setBackupMonetization(updated);
-      if (isFirebaseAdmin) {
-        await saveSiteConfigToFirestore(updated);
-      }
-      return { added: true };
+      return run;
     },
     [adminPin, holdScreen, isAuthorized, isFirebaseAdmin, mergeMonetization, setBackupMonetization]
   );

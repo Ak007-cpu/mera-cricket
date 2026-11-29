@@ -168,11 +168,15 @@ export function normalizeSlotMediaInput(
   }
 
   // Auto-detect by extension
-  const cleanPath = resolvedUrl.split(/[?#]/)[0].toLowerCase();
+  const rawPath = resolvedUrl.split(/[?#]/)[0];
+  let cleanPath = rawPath.toLowerCase();
+  try {
+    cleanPath = decodeURIComponent(rawPath).toLowerCase();
+  } catch {}
   if (/\.(png|jpe?g|webp|gif|svg|avif)$/i.test(cleanPath)) {
     return { ok: true, mediaType: 'image', url: resolvedUrl };
   }
-  if (/\.(mp4|webm|ogg|mov|m4v)$/i.test(cleanPath)) {
+  if (/\.(mp4|webm|ogg|ogv|mov|m4v|mkv|3gp|avi|ts)$/i.test(cleanPath)) {
     return { ok: true, mediaType: 'video', url: resolvedUrl };
   }
 

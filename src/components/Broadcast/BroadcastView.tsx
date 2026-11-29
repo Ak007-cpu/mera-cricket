@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { AiNewsStudioState, MatchState, MonetizationConfig } from '../../types/cricket';
 import { fetchActiveMatch, fetchMonetizationConfig, fetchAiNewsStudioState, buildApiUrl } from '../../services/api';
 import { useContent } from '../../context/ContentContext';
@@ -27,6 +27,7 @@ import { BroadcastScorecardDrawer } from './BroadcastScorecardDrawer';
 import { LegalPageType } from '../Legal/LegalPages';
 import { useTheme } from '../../context/ThemeContext';
 import { ThemeToggleButton } from '../Common/ThemeToggleButton';
+import { diagnoseHtmlVideoElement } from '../../utils/videoDiagnostics';
 import { Trophy, Crown, Sparkles, PartyPopper, Award, Newspaper, BookOpen, Volume2, VolumeX, Mic, MicOff, ClipboardList, Smartphone } from 'lucide-react';
 
 export type YouTubeUrlFormat =
@@ -643,6 +644,27 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
     !ignoreHoldScreen && tvScreen?.enabled && tvScreen?.fullScreenTakeover
   );
 
+  const checkBroadcastVideoStatus = useCallback(
+    (
+      videoElement: HTMLVideoElement | null,
+      ctx: {
+        itemId?: string;
+        title?: string;
+        rawUrl: string;
+        effectiveSrc: string;
+        stage: number;
+        playRejectionName?: string;
+        playRejectionMessage?: string;
+      }
+    ) => {
+      diagnoseHtmlVideoElement(videoElement, {
+        view: 'broadcast',
+        ...ctx
+      });
+    },
+    []
+  );
+
   const { scoreAnimKey, activeBallEvent } = useAutoBallAnimation(
     displayMatch,
     effectiveAnimationsEnabled
@@ -877,7 +899,7 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
   }
 
   // Admin-Controlled HOLD SCREEN overrides live scoreboard while background sync continues seamlessly
-  if (!ignoreHoldScreen && holdScreen?.active) {
+  if (!tvFullScreenTakeover && !ignoreHoldScreen && holdScreen?.active) {
     return (
       <div className="relative min-h-screen overflow-hidden bg-slate-100 dark:bg-[#030712] flex flex-col justify-between text-slate-950 dark:text-white px-4 pt-5 pb-20 sm:px-8 sm:pt-6 sm:pb-24">
         <div
@@ -1119,6 +1141,7 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
               nextMatch={effectiveMonetization?.broadcastSettings?.nextMatch}
               variant="broadcast"
               hasLiveMatch={hasLiveCricketMatch}
+              onVideoPlaybackError={checkBroadcastVideoStatus}
             />
           )}
         </div>
@@ -1824,6 +1847,7 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
                 embedded
                 hasLiveMatch={displayMatch.gameState !== 'scheduled'}
                 onAdPlaybackChange={setIsTvAdPlaying}
+                onVideoPlaybackError={checkBroadcastVideoStatus}
               />
             </div>
           ) : (

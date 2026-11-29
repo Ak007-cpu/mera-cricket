@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { BallEvent, BlogPost, MatchState, ActiveMatchConfig, MonetizationConfig } from '../../types/cricket';
 import { PlayerAvatar } from '../PlayerAvatar';
 import { TeamFlag } from '../TeamFlag';
@@ -21,6 +21,7 @@ import { useAutoBallAnimation } from '../../hooks/useAutoBallAnimation';
 import { useCricketAudio } from '../../hooks/useCricketAudio';
 import { useSecretAdminGesture } from '../../hooks/useSecretAdminGesture';
 import { getTargetChaseMetrics } from '../../utils/matchAnalytics';
+import { diagnoseHtmlVideoElement } from '../../utils/videoDiagnostics';
 import {
   RotateCw,
   Radio,
@@ -378,6 +379,27 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
 
   const chaseMetrics = useMemo(() => getTargetChaseMetrics(match), [match]);
   const currentOverBalls = useMemo(() => (match ? getCurrentOverBalls(match) : []), [match]);
+
+  const checkMobileVideoStatus = useCallback(
+    (
+      videoElement: HTMLVideoElement | null,
+      ctx: {
+        itemId?: string;
+        title?: string;
+        rawUrl: string;
+        effectiveSrc: string;
+        stage: number;
+        playRejectionName?: string;
+        playRejectionMessage?: string;
+      }
+    ) => {
+      diagnoseHtmlVideoElement(videoElement, {
+        view: 'mobile',
+        ...ctx
+      });
+    },
+    []
+  );
 
   // Loading Screen (Single-Screen Non-Scrolling)
   if (!match && isLoading) {
@@ -774,6 +796,7 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
             tvScreen={tvScreen}
             nextMatch={monetization?.broadcastSettings?.nextMatch}
             variant="mobile"
+            onVideoPlaybackError={checkMobileVideoStatus}
           />
         </div>
         {renderMobileMonetizationStrip()}
@@ -909,6 +932,7 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
             tvScreen={tvScreen}
             nextMatch={monetization?.broadcastSettings?.nextMatch}
             variant="mobile"
+            onVideoPlaybackError={checkMobileVideoStatus}
           />
         </div>
 

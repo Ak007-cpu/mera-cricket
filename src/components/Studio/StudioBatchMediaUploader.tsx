@@ -85,7 +85,10 @@ interface StudioBatchMediaUploaderProps {
   isAuthorized: boolean;
   isFirebaseAdmin: boolean;
   tvPlaylistCount: number;
-  onAppendTvPlaylistItem: (item: TvPlaylistItem) => Promise<{ added: boolean; note?: string }>;
+  onAppendTvPlaylistItem: (
+    item: TvPlaylistItem,
+    options?: { playNow?: boolean }
+  ) => Promise<{ added: boolean; note?: string }>;
   onStatusMessage: (msg: { text: string; type: 'success' | 'error' }) => void;
   onQueueSummaryChange?: (summary: BatchQueueSummary) => void;
 }
@@ -373,9 +376,9 @@ export const StudioBatchMediaUploader: React.FC<StudioBatchMediaUploaderProps> =
               title: nextItem.fileName.replace(/\.[^.]+$/, '').slice(0, 120) || 'Batch Media',
               durationSec: probedDuration || fallbackDur
             };
-            const saveRes = await onAppendTvPlaylistItem(tvItem);
+            const saveRes = await onAppendTvPlaylistItem(tvItem, { playNow: orderNumber === 1 });
             completionStage = saveRes.added
-              ? `${completionStage} • Added to TV Playlist`
+              ? `${completionStage} • Added & Playing on TV Screen`
               : `${completionStage} • ${saveRes.note || 'Uploaded URL ready'}`;
           } else if (dest === 'media_library') {
             if (nextItem.mediaKind === 'video') {

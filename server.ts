@@ -4,6 +4,8 @@ import http from 'http';
 import express, { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs/promises';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import { crexService, PRESET_MATCHES } from './server/crex-service';
 import { resolvePlayerProfile, VERIFIED_PLAYERS } from './src/data/playersRegistry';
@@ -96,9 +98,13 @@ app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header(
     'Access-Control-Allow-Headers',
-    'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-admin-pin, x-file-name'
+    'Origin, X-Requested-With, Content-Type, Accept, Authorization, Range, x-admin-pin, x-file-name'
   );
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.header('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
+  res.header(
+    'Access-Control-Expose-Headers',
+    'Accept-Ranges, Content-Range, Content-Length, Content-Type'
+  );
   if (req.method === 'OPTIONS') {
     return res.sendStatus(200);
   }
@@ -1035,8 +1041,9 @@ const TV_MEDIA_MIME_BY_EXT: Record<string, string> = {
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
   '.ogg': 'video/ogg',
+  '.ogv': 'video/ogg',
   '.mov': 'video/quicktime',
-  '.m4v': 'video/x-m4v',
+  '.m4v': 'video/mp4',
   '.mkv': 'video/x-matroska',
   '.3gp': 'video/3gpp',
   '.avi': 'video/x-msvideo',
@@ -1049,23 +1056,320 @@ const TV_MEDIA_MIME_BY_EXT: Record<string, string> = {
   '.svg': 'image/svg+xml'
 };
 
-app.get('/api/media/tv/:filename', (req: Request, res: Response) => {
+const execFileAsync = promisify(execFile);
+const TV_MEDIA_RANGE_CHUNK_BYTES = 2 * 1024 * 1024; // Keep every HTTP Range response <= 2 MiB (well below Cloud Run 32 MiB cap)
+const TV_MEDIA_OPTIMIZE_MAX_BYTES = 24 * 1024 * 1024; // Re-encode videos > 24 MiB so even non-Range fetches stay below 32 MiB
+const TV_MEDIA_VIDEO_EXTS = new Set(['mp4', 'm4v', 'mov', 'mkv', '3gp', 'avi', 'ts', 'webm', 'ogg', 'ogv']);
+
+async function doesMp4NeedFaststart(filePath: string): Promise<boolean> {
+  let fh: fs.FileHandle | null = null;
+  try {
+    const stat = await fs.stat(filePath);
+    if (stat.size < 16) return false;
+    fh = await fs.open(filePath, 'r');
+    const hdr = Buffer.alloc(16);
+    let offset = 0;
+    let mdatOffset = -1;
+    let moovOffset = -1;
+    let boxesScanned = 0;
+
+    while (offset + 8 <= stat.size && boxesScanned < 64) {
+      const { bytesRead } = await fh.read(hdr, 0, 16, offset);
+      if (bytesRead < 8) break;
+      const size32 = hdr.readUInt32BE(0);
+      const boxType = hdr.toString('ascii', 4, 8);
+      let boxSize = size32;
+      if (size32 === 1) {
+        if (bytesRead < 16) break;
+        const hi = hdr.readUInt32BE(8);
+        const lo = hdr.readUInt32BE(12);
+        boxSize = hi * 4294967296 + lo;
+      } else if (size32 === 0) {
+        boxSize = stat.size - offset;
+      }
+      if (!Number.isFinite(boxSize) || boxSize < 8) break;
+      if (boxType === 'mdat' && mdatOffset === -1) mdatOffset = offset;
+      if (boxType === 'moov' && moovOffset === -1) moovOffset = offset;
+      if (mdatOffset !== -1 && moovOffset !== -1) break;
+      offset += boxSize;
+      boxesScanned += 1;
+    }
+
+    return moovOffset !== -1 && mdatOffset !== -1 && moovOffset > mdatOffset;
+  } catch {
+    return false;
+  } finally {
+    if (fh) await fh.close().catch(() => {});
+  }
+}
+
+async function probeTvVideoStream(filePath: string): Promise<{
+  videoCodec: string;
+  pixFmt: string;
+  audioCodec: string;
+} | null> {
+  try {
+    const { stdout } = await execFileAsync(
+      'ffprobe',
+      ['-v', 'quiet', '-print_format', 'json', '-show_streams', filePath],
+      { timeout: 15000, maxBuffer: 2 * 1024 * 1024 }
+    );
+    const parsed = JSON.parse(stdout || '{}');
+    const streams: any[] = Array.isArray(parsed?.streams) ? parsed.streams : [];
+    const video = streams.find((s) => s?.codec_type === 'video');
+    const audio = streams.find((s) => s?.codec_type === 'audio');
+    return {
+      videoCodec: String(video?.codec_name || '').toLowerCase(),
+      pixFmt: String(video?.pix_fmt || '').toLowerCase(),
+      audioCodec: String(audio?.codec_name || '').toLowerCase()
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function optimizeTvMediaVideo(
+  filePath: string,
+  ext: string
+): Promise<{ finalPath: string; finalExt: string; optimized: boolean }> {
+  const cleanExt = ext.toLowerCase();
+  if (!TV_MEDIA_VIDEO_EXTS.has(cleanExt)) {
+    return { finalPath: filePath, finalExt: cleanExt, optimized: false };
+  }
+
+  let stat: fsSync.Stats;
+  try {
+    stat = fsSync.statSync(filePath);
+  } catch {
+    return { finalPath: filePath, finalExt: cleanExt, optimized: false };
+  }
+
+  const probe = await probeTvVideoStream(filePath);
+  const isMp4Container = cleanExt === 'mp4' || cleanExt === 'm4v';
+  const isBrowserWebmOrOgg =
+    (cleanExt === 'webm' && (!probe || ['vp8', 'vp9', 'av1'].includes(probe.videoCodec))) ||
+    ((cleanExt === 'ogg' || cleanExt === 'ogv') && (!probe || probe.videoCodec === 'theora'));
+
+  if (isBrowserWebmOrOgg && stat.size <= TV_MEDIA_OPTIMIZE_MAX_BYTES) {
+    return { finalPath: filePath, finalExt: cleanExt, optimized: false };
+  }
+
+  const isH264Safe =
+    probe !== null &&
+    probe.videoCodec === 'h264' &&
+    (!probe.pixFmt || probe.pixFmt === 'yuv420p') &&
+    (!probe.audioCodec || probe.audioCodec === 'aac' || probe.audioCodec === 'mp3');
+
+  const needsTranscode =
+    !isMp4Container ||
+    !isH264Safe ||
+    stat.size > TV_MEDIA_OPTIMIZE_MAX_BYTES;
+
+  const needsFaststartOnly =
+    !needsTranscode && isMp4Container && (await doesMp4NeedFaststart(filePath));
+
+  if (!needsTranscode && !needsFaststartOnly) {
+    return { finalPath: filePath, finalExt: cleanExt, optimized: false };
+  }
+
+  await fs.mkdir(TV_MEDIA_TMP_DIR, { recursive: true });
+  const tmpOut = path.join(
+    TV_MEDIA_TMP_DIR,
+    `opt_${path.basename(filePath, path.extname(filePath))}_${Date.now()}.mp4`
+  );
+
+  const ffmpegArgs = needsTranscode
+    ? [
+        '-y',
+        '-i',
+        filePath,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '24',
+        '-maxrate',
+        '2500k',
+        '-bufsize',
+        '5000k',
+        '-vf',
+        "scale='min(1280,iw)':-2",
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        '-movflags',
+        '+faststart',
+        tmpOut
+      ]
+    : ['-y', '-i', filePath, '-c', 'copy', '-movflags', '+faststart', tmpOut];
+
+  try {
+    const started = Date.now();
+    await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 180000, maxBuffer: 4 * 1024 * 1024 });
+    const outStat = await fs.stat(tmpOut);
+    if (!outStat.isFile() || outStat.size < 256) {
+      throw new Error('FFmpeg produced an empty output file');
+    }
+
+    const targetExt = isMp4Container ? cleanExt : 'mp4';
+    const targetPath =
+      targetExt === cleanExt
+        ? filePath
+        : filePath.slice(0, filePath.length - path.extname(filePath).length) + `.${targetExt}`;
+
+    await fs.rename(tmpOut, targetPath);
+    if (targetPath !== filePath) {
+      await fs.unlink(filePath).catch(() => {});
+    }
+
+    console.info('[TV-MEDIA-OPTIMIZE] Optimized video for web streaming', {
+      file: path.basename(targetPath),
+      mode: needsTranscode ? 'transcode_h264_faststart' : 'faststart_remux',
+      beforeBytes: stat.size,
+      afterBytes: outStat.size,
+      elapsedMs: Date.now() - started
+    });
+
+    return { finalPath: targetPath, finalExt: targetExt, optimized: true };
+  } catch (err: any) {
+    await fs.unlink(tmpOut).catch(() => {});
+    console.warn('[TV-MEDIA-OPTIMIZE] Skipped optimization (serving original):', {
+      file: path.basename(filePath),
+      message: err?.message || String(err)
+    });
+    return { finalPath: filePath, finalExt: cleanExt, optimized: false };
+  }
+}
+
+let existingTvMigrationStarted = false;
+async function migrateExistingTvMediaVideos(): Promise<void> {
+  if (existingTvMigrationStarted) return;
+  existingTvMigrationStarted = true;
+  try {
+    const entries = await fs.readdir(TV_MEDIA_DIR, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const ext = path.extname(entry.name).toLowerCase().replace('.', '');
+      if (!TV_MEDIA_VIDEO_EXTS.has(ext)) continue;
+      const fullPath = path.join(TV_MEDIA_DIR, entry.name);
+      await optimizeTvMediaVideo(fullPath, ext);
+    }
+  } catch (err: any) {
+    console.warn('[TV-MEDIA-OPTIMIZE] Startup scan warning:', err?.message || String(err));
+  }
+}
+
+function handleTvMediaStream(req: Request, res: Response) {
   const safeName = path.basename(req.params.filename || '').replace(/[^a-zA-Z0-9._-]/g, '');
   if (!safeName) {
     return res.status(400).json({ error: 'Invalid filename' });
   }
   const filePath = path.join(TV_MEDIA_DIR, safeName);
-  if (!fsSync.existsSync(filePath)) {
+  let stat: fsSync.Stats;
+  try {
+    stat = fsSync.statSync(filePath);
+    if (!stat.isFile()) {
+      return res.status(404).json({ error: 'Media not found' });
+    }
+  } catch {
     return res.status(404).json({ error: 'Media not found' });
   }
+
+  const fileSize = stat.size;
   const ext = path.extname(safeName).toLowerCase();
-  if (TV_MEDIA_MIME_BY_EXT[ext]) {
-    res.setHeader('Content-Type', TV_MEDIA_MIME_BY_EXT[ext]);
-  }
+  const mime = TV_MEDIA_MIME_BY_EXT[ext] || 'application/octet-stream';
+
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader(
+    'Access-Control-Expose-Headers',
+    'Accept-Ranges, Content-Range, Content-Length, Content-Type'
+  );
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Cache-Control', 'public, max-age=86400');
-  return res.sendFile(filePath);
-});
+
+  const rawRange = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+
+  if (rawRange) {
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(rawRange);
+    if (!match || (match[1] === '' && match[2] === '')) {
+      res.setHeader('Content-Range', `bytes */${fileSize}`);
+      return res.status(416).end();
+    }
+
+    let start = 0;
+    let end = fileSize - 1;
+    if (match[1] === '') {
+      // Suffix byte range: bytes=-N
+      const suffixLen = parseInt(match[2], 10);
+      if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+        res.setHeader('Content-Range', `bytes */${fileSize}`);
+        return res.status(416).end();
+      }
+      start = Math.max(0, fileSize - suffixLen);
+      end = fileSize - 1;
+    } else {
+      start = parseInt(match[1], 10);
+      end = match[2] !== '' ? parseInt(match[2], 10) : fileSize - 1;
+    }
+
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= fileSize || end < start) {
+      res.setHeader('Content-Range', `bytes */${fileSize}`);
+      return res.status(416).end();
+    }
+
+    const clampedEnd = Math.min(end, fileSize - 1, start + TV_MEDIA_RANGE_CHUNK_BYTES - 1);
+    const chunkLength = clampedEnd - start + 1;
+
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${clampedEnd}/${fileSize}`);
+    res.setHeader('Content-Length', String(chunkLength));
+
+    if (req.method === 'HEAD') {
+      return res.end();
+    }
+
+    const stream = fsSync.createReadStream(filePath, { start, end: clampedEnd });
+    stream.on('error', (err) => {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to stream media range' });
+      } else {
+        res.destroy(err);
+      }
+    });
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    return stream.pipe(res);
+  }
+
+  res.status(200);
+  res.setHeader('Content-Length', String(fileSize));
+  if (req.method === 'HEAD') {
+    return res.end();
+  }
+
+  const stream = fsSync.createReadStream(filePath);
+  stream.on('error', (err) => {
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Failed to stream media file' });
+    } else {
+      res.destroy(err);
+    }
+  });
+  res.on('close', () => {
+    if (!stream.destroyed) stream.destroy();
+  });
+  return stream.pipe(res);
+}
+
+app.head('/api/media/tv/:filename', handleTvMediaStream);
+app.get('/api/media/tv/:filename', handleTvMediaStream);
 
 const TV_MEDIA_TMP_DIR = path.join(TV_MEDIA_DIR, '.tmp');
 const TV_MEDIA_MIME_TO_EXT: Record<string, string> = {
@@ -1225,18 +1529,26 @@ app.post(
           .replace(/[^a-z0-9]/g, '_')
           .slice(0, 28) || 'tv_ad';
       const filename = `${baseSlug}_${Date.now()}.${ext}`;
-      await fs.writeFile(path.join(TV_MEDIA_DIR, filename), buf);
+      const rawSavedPath = path.join(TV_MEDIA_DIR, filename);
+      await fs.writeFile(rawSavedPath, buf);
+
+      const optimized = await optimizeTvMediaVideo(rawSavedPath, ext);
+      const finalFilename = path.basename(optimized.finalPath);
+      const finalSize = fsSync.existsSync(optimized.finalPath)
+        ? fsSync.statSync(optimized.finalPath).size
+        : buf.length;
 
       console.info('[TV-MEDIA-UPLOAD] Saved media file successfully', {
-        filename,
-        ext,
-        byteLength: buf.length,
-        sizeMb: (buf.length / (1024 * 1024)).toFixed(2)
+        filename: finalFilename,
+        ext: optimized.finalExt,
+        optimized: optimized.optimized,
+        byteLength: finalSize,
+        sizeMb: (finalSize / (1024 * 1024)).toFixed(2)
       });
 
       return res.json({
         success: true,
-        url: `/api/media/tv/${filename}`
+        url: `/api/media/tv/${finalFilename}`
       });
     } catch (err: any) {
       console.error('[TV-MEDIA-UPLOAD] Server write error', {
@@ -1373,19 +1685,27 @@ app.post(
           .replace(/[^a-z0-9]/g, '_')
           .slice(0, 28) || 'tv_ad';
       const filename = `${baseSlug}_${Date.now()}.${ext}`;
-      await fs.rename(tmpPath, path.join(TV_MEDIA_DIR, filename));
+      const rawSavedPath = path.join(TV_MEDIA_DIR, filename);
+      await fs.rename(tmpPath, rawSavedPath);
+
+      const optimized = await optimizeTvMediaVideo(rawSavedPath, ext);
+      const finalFilename = path.basename(optimized.finalPath);
+      const finalSize = fsSync.existsSync(optimized.finalPath)
+        ? fsSync.statSync(optimized.finalPath).size
+        : finalStat.size;
 
       console.info('[TV-MEDIA-UPLOAD] Saved chunked media file successfully', {
-        filename,
-        ext,
+        filename: finalFilename,
+        ext: optimized.finalExt,
+        optimized: optimized.optimized,
         chunks: totalChunks,
-        byteLength: finalStat.size,
-        sizeMb: (finalStat.size / (1024 * 1024)).toFixed(2)
+        byteLength: finalSize,
+        sizeMb: (finalSize / (1024 * 1024)).toFixed(2)
       });
 
       return res.json({
         success: true,
-        url: `/api/media/tv/${filename}`
+        url: `/api/media/tv/${finalFilename}`
       });
     } catch (err: any) {
       await fs.unlink(tmpPath).catch(() => {});
@@ -1916,6 +2236,7 @@ async function startServer() {
     } else {
       console.warn(`[SECURITY WARNING] No ADMIN_PIN configured on server! Admin Studio will reject authentication until ADMIN_PIN is set in environment or data/admin-pin.key`);
     }
+    void migrateExistingTvMediaVideos();
   });
 
   httpServer.on('error', (err: any) => {

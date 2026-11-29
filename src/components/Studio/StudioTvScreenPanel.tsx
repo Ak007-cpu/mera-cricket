@@ -289,6 +289,10 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
   const isTvQueueRunningRef = useRef(false);
   const adminPinRef = useRef(adminPin);
   adminPinRef.current = adminPin;
+  const tvScreenRef = useRef<TvScreenConfig>(tvScreen);
+  tvScreenRef.current = tvScreen;
+  const onUpdateTvScreenRef = useRef(onUpdateTvScreen);
+  onUpdateTvScreenRef.current = onUpdateTvScreen;
 
   // Studio Recorder State
   const [recordMode, setRecordMode] = useState<RecordSourceMode>('camera');
@@ -426,6 +430,7 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
     isTvQueueRunningRef.current = true;
     setIsUploading(true);
     setFormError(null);
+    let activatedBatchPlayNow = false;
 
     try {
       while (true) {
@@ -433,7 +438,7 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
         if (nextIdx === -1) break;
         const item = tvUploadQueueRef.current[nextIdx];
         const orderNumber = nextIdx + 1;
-        const startedAt = Date.now();
+        const itemStartedAt = Date.now();
 
         updateTvQueueItem(item.id, {
           status: 'uploading',
@@ -486,37 +491,82 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
             probedDur = dur;
           }
 
-          const elapsedLabel = formatTvElapsedMs(Date.now() - startedAt);
-          const cleanTitle = item.fileName.replace(/\.[^.]+$/, '').slice(0, 80);
+          const elapsedLabel = formatTvElapsedMs(Date.now() - itemStartedAt);
+          const cleanTitle = item.fileName.replace(/\.[^.]+$/, '').slice(0, 120) || 'Standby Media';
 
           setUrlInput(uploadedUrl);
           if (probedDur) {
             setDurationInput(probedDur);
           }
-          setTitleInput((prev) => prev.trim() || cleanTitle);
+          setTitleInput((prev) => prev.trim() || cleanTitle.slice(0, 80));
 
           const finishDetail = storedInFirebase
             ? 'Uploaded to Firebase Storage'
             : 'Uploaded to server';
 
+          let addedToPlaylist = false;
+          let playlistNote = 'Ready for Standby!';
+          const currentPlaylist = [...(tvScreenRef.current.playlist || [])];
+          if (currentPlaylist.length < 20) {
+            const newItem: TvPlaylistItem = {
+              id: `tv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+              mediaType: item.targetType,
+              url: uploadedUrl,
+              title: cleanTitle,
+              durationSec: Math.max(3, Math.min(600, Math.round(probedDur || 15)))
+            };
+            const shouldPlayNow = !activatedBatchPlayNow;
+            const nextPlaylist = [...currentPlaylist, newItem];
+            const patch: Partial<TvScreenConfig> = {
+              enabled: true,
+              playlist: nextPlaylist,
+              playbackStopped: false,
+              ...(shouldPlayNow
+                ? {
+                    playNowItemId: newItem.id,
+                    playNowNonce: Date.now()
+                  }
+                : {})
+            };
+            tvScreenRef.current = {
+              ...tvScreenRef.current,
+              ...patch
+            };
+            try {
+              await onUpdateTvScreenRef.current(
+                patch,
+                `"${cleanTitle}" upload aur Broadcast TV Screen par live ho gayi!`
+              );
+              activatedBatchPlayNow = true;
+              addedToPlaylist = true;
+              playlistNote = 'Added & Playing on TV Screen';
+              setSavedLabel(isFirebaseAdmin ? 'Playing & Saved (Firebase Synced)' : 'Playing & Saved');
+            } catch (saveErr: any) {
+              playlistNote = `Ready (Click Add to Standby: ${saveErr?.message || 'Save failed'})`;
+            }
+          } else {
+            playlistNote = 'Playlist full (20/20) — Ready URL';
+          }
+
           updateTvQueueItem(item.id, {
             status: 'completed',
             progressPct: 100,
-            stageText: `Finished in ${elapsedLabel} • ${finishDetail}${probedDur ? ` (${probedDur}s)` : ''}`,
+            stageText: `Finished in ${elapsedLabel} • ${finishDetail}${probedDur ? ` (${probedDur}s)` : ''} • ${playlistNote}`,
             uploadedUrl,
             storedInFirebase,
             durationSec: probedDur || 15,
-            elapsedLabel
+            elapsedLabel,
+            addedToPlaylist
           });
 
           onStatusMessage({
             text: `#${orderNumber} "${item.fileName}" finished (${elapsedLabel})${
               probedDur ? ` (${probedDur}s)` : ''
-            } — Ready for Standby!`,
+            } — ${playlistNote}`,
             type: 'success'
           });
         } catch (err: any) {
-          const elapsedLabel = formatTvElapsedMs(Date.now() - startedAt);
+          const elapsedLabel = formatTvElapsedMs(Date.now() - itemStartedAt);
           const msg = err?.message || 'Media upload fail ho gaya';
           updateTvQueueItem(item.id, {
             status: 'failed',
@@ -536,7 +586,7 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
       isTvQueueRunningRef.current = false;
       setIsUploading(false);
     }
-  }, [onStatusMessage, updateTvQueueItem]);
+  }, [isFirebaseAdmin, onStatusMessage, updateTvQueueItem]);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>, targetType: 'image' | 'video') => {
     const files = Array.from(e.target.files || []);
@@ -563,7 +613,7 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
 
   const handleAddSingleQueueItemToStandby = async (queueItem: TvUploadQueueItem) => {
     if (!queueItem.uploadedUrl || queueItem.addedToPlaylist) return;
-    const currentPlaylist = [...(tvScreen.playlist || [])];
+    const currentPlaylist = [...(tvScreenRef.current.playlist || [])];
     if (currentPlaylist.length >= 20) {
       const msg = 'Playlist mein maximum 20 items add kiye ja sakte hain.';
       setFormError(msg);
@@ -580,9 +630,15 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
     };
 
     const ok = await safeUpdateTv(
-      { playlist: [...currentPlaylist, newItem], playbackStopped: false },
-      `"${newItem.title}" TV Standby Playlist mein add ho gaya!`,
-      'Saved'
+      {
+        enabled: true,
+        playlist: [...currentPlaylist, newItem],
+        playbackStopped: false,
+        playNowItemId: newItem.id,
+        playNowNonce: Date.now()
+      },
+      `"${newItem.title}" TV Standby Playlist mein add aur play ho gaya!`,
+      'Playing & Saved'
     );
     if (ok) {
       updateTvQueueItem(queueItem.id, { addedToPlaylist: true });
@@ -595,7 +651,7 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
     );
     if (readyItems.length === 0) return;
 
-    const currentPlaylist = [...(tvScreen.playlist || [])];
+    const currentPlaylist = [...(tvScreenRef.current.playlist || [])];
     const availableSlots = Math.max(0, 20 - currentPlaylist.length);
     if (availableSlots === 0) {
       const msg = 'Playlist mein maximum 20 items add kiye ja sakte hain.';
@@ -614,11 +670,17 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
     }));
 
     const ok = await safeUpdateTv(
-      { playlist: [...currentPlaylist, ...playlistAdditions], playbackStopped: false },
+      {
+        enabled: true,
+        playlist: [...currentPlaylist, ...playlistAdditions],
+        playbackStopped: false,
+        playNowItemId: playlistAdditions[0].id,
+        playNowNonce: Date.now()
+      },
       `${playlistAdditions.length} finished media ${
         playlistAdditions.length === 1 ? 'file' : 'files'
-      } TV Standby Playlist mein add ho gayi!`,
-      'Batch Added'
+      } TV Standby Playlist mein add aur live ho gayi!`,
+      'Batch Added & Playing'
     );
     if (ok) {
       const addedIds = new Set(itemsToAdd.map((i) => i.id));
@@ -858,17 +920,16 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
         durationSec: Math.max(3, Math.min(600, Math.round(recordedDurationSec || 15)))
       };
 
-      const nextPlaylist = [...(tvScreen.playlist || []), newItem];
+      const nextPlaylist = [...(tvScreenRef.current.playlist || []), newItem];
       const ok = await safeUpdateTv(
         {
+          enabled: true,
           playlist: nextPlaylist,
           playbackStopped: false,
           playNowItemId: newItem.id,
           playNowNonce: Date.now()
         },
-        liveMatchActive && !tvScreen.enabled
-          ? `"${newItem.title}" TV Standby Playlist mein save ho gaya! Live match ke dauran dikhane ke liye TV Screen ON karein.`
-          : `"${newItem.title}" Broadcast TV Standby par save aur chalna shuru ho gaya!`,
+        `"${newItem.title}" Broadcast TV Standby par save aur chalna shuru ho gaya!`,
         'Recorded Clip Saved'
       );
 
@@ -887,7 +948,8 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
   const handleAddPlaylistItem = async () => {
     setFormError(null);
     if (activeTab === 'record') return;
-    if ((tvScreen.playlist || []).length >= 20) {
+    const currentPlaylist = [...(tvScreenRef.current.playlist || [])];
+    if (currentPlaylist.length >= 20) {
       const msg = 'Playlist mein maximum 20 ads/videos add kiye ja sakte hain.';
       setFormError(msg);
       onStatusMessage({ text: msg, type: 'error' });
@@ -912,17 +974,21 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
       url: validated.url,
       title:
         titleInput.trim().slice(0, 120) ||
-        `${validated.mediaType === 'video' ? 'Recorded Video' : validated.mediaType.toUpperCase()} ${(tvScreen.playlist?.length || 0) + 1}`,
+        `${validated.mediaType === 'video' ? 'Recorded Video' : validated.mediaType.toUpperCase()} ${currentPlaylist.length + 1}`,
       durationSec: clampedDur
     };
-    const nextPlaylist = [...(tvScreen.playlist || []), newItem];
+    const nextPlaylist = [...currentPlaylist, newItem];
 
     const ok = await safeUpdateTv(
-      { playlist: nextPlaylist, playbackStopped: false },
-      liveMatchActive && !tvScreen.enabled
-        ? 'Item TV Standby Playlist mein save ho gaya! Live match mein chalane ke liye "Play Now" dabayein.'
-        : 'Recorded Media / Ad Broadcast TV Standby playlist mein add aur save ho gaya!',
-      'Saved'
+      {
+        enabled: true,
+        playlist: nextPlaylist,
+        playbackStopped: false,
+        playNowItemId: newItem.id,
+        playNowNonce: Date.now()
+      },
+      'Recorded Media / Video Broadcast TV Screen par save aur play ho gaya!',
+      'Playing & Saved'
     );
 
     if (ok) {
@@ -1036,7 +1102,7 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
   const handleResumePlayback = async () => {
     await safeUpdateTv(
       {
-        enabled: liveMatchActive ? true : tvScreen.enabled,
+        enabled: true,
         playbackStopped: false,
         playNowItemId: tvScreen.playlist?.[0]?.id || '',
         playNowNonce: Date.now()
@@ -1144,18 +1210,25 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
     if (playNow) {
       await safeUpdateTv(
         {
+          enabled: true,
           playlist: existingList,
           playbackStopped: false,
           playNowItemId: targetId,
-          playNowNonce: Date.now(),
-          ...(liveMatchActive ? { enabled: true } : {})
+          playNowNonce: Date.now()
         },
         `"${libItem.title}" Media Library se Standby Broadcast par chal rahi hai!`,
         'Playing & Saved'
       );
     } else {
       await safeUpdateTv(
-        { playlist: existingList, playbackStopped: false },
+        {
+          enabled: true,
+          playlist: existingList,
+          playbackStopped: false,
+          ...(existingList.length === 1
+            ? { playNowItemId: targetId, playNowNonce: Date.now() }
+            : {})
+        },
         `"${libItem.title}" Media Library se Standby Playlist mein add ho gayi!`,
         'Added & Saved'
       );

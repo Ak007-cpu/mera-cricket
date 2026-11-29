@@ -102,7 +102,7 @@ export function isFirebaseAdminSignedIn(): boolean {
 }
 
 export function sanitizeFirestoreId(raw: string, fallbackPrefix = 'item'): string {
-  const cleaned = raw
+  const cleaned = String(raw ?? '')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_\-]+/g, '_')
