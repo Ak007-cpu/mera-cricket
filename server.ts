@@ -1057,7 +1057,8 @@ const TV_MEDIA_MIME_BY_EXT: Record<string, string> = {
 };
 
 const execFileAsync = promisify(execFile);
-const TV_MEDIA_RANGE_CHUNK_BYTES = 2 * 1024 * 1024; // Keep every HTTP Range response <= 2 MiB (well below Cloud Run 32 MiB cap)
+const TV_MEDIA_RANGE_CHUNK_BYTES = 8 * 1024 * 1024; // Keep large HTTP Range chunks <= 8 MiB (well below Cloud Run 32 MiB cap)
+const TV_MEDIA_DIRECT_RANGE_LIMIT = 16 * 1024 * 1024; // Files <= 16 MiB serve full open-ended ranges in one clean 206 response
 const TV_MEDIA_OPTIMIZE_MAX_BYTES = 24 * 1024 * 1024; // Re-encode videos > 24 MiB so even non-Range fetches stay below 32 MiB
 const TV_MEDIA_VIDEO_EXTS = new Set(['mp4', 'm4v', 'mov', 'mkv', '3gp', 'avi', 'ts', 'webm', 'ogg', 'ogv']);
 
@@ -1201,11 +1202,17 @@ async function optimizeTvMediaVideo(
         'aac',
         '-b:a',
         '128k',
+        '-ar',
+        '44100',
+        '-ac',
+        '2',
+        '-avoid_negative_ts',
+        'make_zero',
         '-movflags',
         '+faststart',
         tmpOut
       ]
-    : ['-y', '-i', filePath, '-c', 'copy', '-movflags', '+faststart', tmpOut];
+    : ['-y', '-i', filePath, '-c', 'copy', '-avoid_negative_ts', 'make_zero', '-movflags', '+faststart', tmpOut];
 
   try {
     const started = Date.now();
@@ -1282,20 +1289,27 @@ function handleTvMediaStream(req: Request, res: Response) {
   const fileSize = stat.size;
   const ext = path.extname(safeName).toLowerCase();
   const mime = TV_MEDIA_MIME_BY_EXT[ext] || 'application/octet-stream';
+  const etag = `"${fileSize}-${Math.floor(stat.mtimeMs)}"`;
+  const lastModified = stat.mtime.toUTCString();
 
   res.setHeader('Content-Type', mime);
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader(
     'Access-Control-Expose-Headers',
-    'Accept-Ranges, Content-Range, Content-Length, Content-Type'
+    'Accept-Ranges, Content-Range, Content-Length, Content-Type, ETag, Last-Modified'
   );
   res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.setHeader('ETag', etag);
+  res.setHeader('Last-Modified', lastModified);
+  res.setHeader('Cache-Control', 'private, no-cache, must-revalidate');
 
   const rawRange = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+  const ifRange = typeof req.headers['if-range'] === 'string' ? req.headers['if-range'].trim() : '';
+  const ifRangeMismatched =
+    Boolean(ifRange) && ifRange !== etag && ifRange !== lastModified && fileSize <= TV_MEDIA_OPTIMIZE_MAX_BYTES;
 
-  if (rawRange) {
+  if (rawRange && !ifRangeMismatched) {
     const match = /^bytes=(\d*)-(\d*)$/i.exec(rawRange);
     if (!match || (match[1] === '' && match[2] === '')) {
       res.setHeader('Content-Range', `bytes */${fileSize}`);
@@ -1323,7 +1337,11 @@ function handleTvMediaStream(req: Request, res: Response) {
       return res.status(416).end();
     }
 
-    const clampedEnd = Math.min(end, fileSize - 1, start + TV_MEDIA_RANGE_CHUNK_BYTES - 1);
+    const maxEndForFile =
+      fileSize <= TV_MEDIA_DIRECT_RANGE_LIMIT
+        ? fileSize - 1
+        : start + TV_MEDIA_RANGE_CHUNK_BYTES - 1;
+    const clampedEnd = Math.min(end, fileSize - 1, maxEndForFile);
     const chunkLength = clampedEnd - start + 1;
 
     res.status(206);
@@ -1867,25 +1885,111 @@ app.post(
   }
 );
 
-// Direct Android APK Storage & Upload (supports .apk files up to 100MB)
+// Direct Android APK Storage & Upload (supports .apk files up to 100MB, including chunked uploads)
 const APK_DIR = path.resolve(process.cwd(), 'data', 'apk');
+const APK_TMP_DIR = path.join(APK_DIR, '.tmp');
 try {
   fsSync.mkdirSync(APK_DIR, { recursive: true });
 } catch {}
 
-app.get('/api/app/download/:filename', (req: Request, res: Response) => {
+function handleApkDownload(req: Request, res: Response) {
   const safeName = path.basename(req.params.filename || '').replace(/[^a-zA-Z0-9._-]/g, '');
   if (!safeName || !safeName.toLowerCase().endsWith('.apk')) {
     return res.status(400).json({ error: 'Invalid APK filename' });
   }
   const filePath = path.join(APK_DIR, safeName);
-  if (!fsSync.existsSync(filePath)) {
+  let stat: fsSync.Stats;
+  try {
+    stat = fsSync.statSync(filePath);
+    if (!stat.isFile()) {
+      return res.status(404).json({ error: 'APK file not found' });
+    }
+  } catch {
     return res.status(404).json({ error: 'APK file not found' });
   }
+
+  const fileSize = stat.size;
+  const etag = `"${fileSize}-${Math.floor(stat.mtimeMs)}"`;
+  const lastModified = stat.mtime.toUTCString();
+
   res.setHeader('Content-Type', 'application/vnd.android.package-archive');
   res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('ETag', etag);
+  res.setHeader('Last-Modified', lastModified);
   res.setHeader('Cache-Control', 'public, max-age=3600');
+
+  const rawRange = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+  if (rawRange) {
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(rawRange);
+    if (!match || (match[1] === '' && match[2] === '')) {
+      res.setHeader('Content-Range', `bytes */${fileSize}`);
+      return res.status(416).end();
+    }
+    const start = match[1] === '' ? Math.max(0, fileSize - parseInt(match[2], 10)) : parseInt(match[1], 10);
+    const end = match[1] === '' ? fileSize - 1 : match[2] !== '' ? parseInt(match[2], 10) : fileSize - 1;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= fileSize || end < start) {
+      res.setHeader('Content-Range', `bytes */${fileSize}`);
+      return res.status(416).end();
+    }
+    const clampedEnd = Math.min(end, fileSize - 1, start + 8 * 1024 * 1024 - 1);
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${clampedEnd}/${fileSize}`);
+    res.setHeader('Content-Length', String(clampedEnd - start + 1));
+    if (req.method === 'HEAD') return res.end();
+    const stream = fsSync.createReadStream(filePath, { start, end: clampedEnd });
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).json({ error: 'Failed to read APK range' });
+      else res.destroy();
+    });
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    return stream.pipe(res);
+  }
+
+  res.status(200);
+  res.setHeader('Content-Length', String(fileSize));
+  if (req.method === 'HEAD') return res.end();
   return res.sendFile(filePath);
+}
+
+app.head('/api/app/download/:filename', handleApkDownload);
+app.get('/api/app/download/:filename', handleApkDownload);
+
+app.get('/api/admin/apk/list', requireAdmin, async (_req: Request, res: Response) => {
+  try {
+    await fs.mkdir(APK_DIR, { recursive: true });
+    const entries = await fs.readdir(APK_DIR, { withFileTypes: true });
+    const files: Array<{
+      filename: string;
+      url: string;
+      sizeBytes: number;
+      sizeLabel: string;
+      updatedAt: number;
+    }> = [];
+
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.apk')) continue;
+      const fullPath = path.join(APK_DIR, entry.name);
+      try {
+        const stat = await fs.stat(fullPath);
+        if (!stat.isFile() || stat.size <= 0) continue;
+        files.push({
+          filename: entry.name,
+          url: `/api/app/download/${entry.name}`,
+          sizeBytes: stat.size,
+          sizeLabel: `${Math.max(1, Math.round(stat.size / (1024 * 1024)))} MB`,
+          updatedAt: Math.floor(stat.mtimeMs)
+        });
+      } catch {}
+    }
+
+    files.sort((a, b) => b.updatedAt - a.updatedAt);
+    return res.json({ success: true, files });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to list uploaded APKs' });
+  }
 });
 
 app.post(
@@ -1893,7 +1997,7 @@ app.post(
   requireAdmin,
   express.raw({
     type: () => true,
-    limit: '100mb'
+    limit: '25mb'
   }),
   async (req: Request, res: Response) => {
     try {
@@ -1923,10 +2027,97 @@ app.post(
 
       return res.json({
         success: true,
+        filename,
+        sizeBytes: buf.length,
+        sizeLabel: `${Math.max(1, Math.round(buf.length / (1024 * 1024)))} MB`,
         url: `/api/app/download/${filename}`
       });
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Failed to upload APK file' });
+    }
+  }
+);
+
+app.post(
+  '/api/admin/apk/upload-chunk',
+  requireAdmin,
+  express.raw({
+    type: () => true,
+    limit: '8mb'
+  }),
+  async (req: Request, res: Response) => {
+    const encodedFileName = String(req.headers['x-file-name'] || '');
+    let rawFileName = encodedFileName;
+    try {
+      rawFileName = decodeURIComponent(encodedFileName);
+    } catch {}
+    const rawUploadId = String(req.headers['x-upload-id'] || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    const chunkIndex = Number.parseInt(String(req.headers['x-chunk-index'] || ''), 10);
+    const totalChunks = Number.parseInt(String(req.headers['x-total-chunks'] || ''), 10);
+
+    if (
+      !rawUploadId ||
+      rawUploadId.length < 4 ||
+      !Number.isInteger(chunkIndex) ||
+      !Number.isInteger(totalChunks) ||
+      totalChunks < 1 ||
+      totalChunks > 64 ||
+      chunkIndex < 0 ||
+      chunkIndex >= totalChunks
+    ) {
+      return res.status(400).json({ error: 'Invalid APK chunked upload headers.' });
+    }
+
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || buf.length === 0) {
+      return res.status(400).json({ error: 'Empty APK chunk payload.' });
+    }
+
+    const tmpPath = path.join(APK_TMP_DIR, `${rawUploadId}.part`);
+    try {
+      await fs.mkdir(APK_TMP_DIR, { recursive: true });
+      if (chunkIndex === 0) {
+        await fs.writeFile(tmpPath, buf);
+      } else {
+        let currentSize = 0;
+        try {
+          currentSize = (await fs.stat(tmpPath)).size;
+        } catch {
+          return res.status(409).json({ error: 'APK upload session missing. Please retry.' });
+        }
+        if (currentSize + buf.length > 100 * 1024 * 1024) {
+          await fs.unlink(tmpPath).catch(() => {});
+          return res.status(413).json({ error: 'APK file must be under 100MB' });
+        }
+        await fs.appendFile(tmpPath, buf);
+      }
+
+      if (chunkIndex < totalChunks - 1) {
+        return res.json({ success: true, partial: true, chunkIndex, totalChunks });
+      }
+
+      await fs.mkdir(APK_DIR, { recursive: true });
+      const baseSlug =
+        path
+          .basename(rawFileName, path.extname(rawFileName))
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, '_')
+          .slice(0, 28) || 'live_cricket_app';
+      const filename = `${baseSlug}_${Date.now()}.apk`;
+      const finalApkPath = path.join(APK_DIR, filename);
+      await fs.rename(tmpPath, finalApkPath);
+      const finalSizeBytes = (await fs.stat(finalApkPath)).size;
+
+      return res.json({
+        success: true,
+        filename,
+        sizeBytes: finalSizeBytes,
+        sizeLabel: `${Math.max(1, Math.round(finalSizeBytes / (1024 * 1024)))} MB`,
+        url: `/api/app/download/${filename}`
+      });
+    } catch (err: any) {
+      await fs.unlink(tmpPath).catch(() => {});
+      return res.status(500).json({ error: err?.message || 'Failed to save chunked APK file' });
     }
   }
 );
@@ -2212,8 +2403,14 @@ async function startServer() {
     app.get('*', async (_req: Request, res: Response) => {
       try {
         const rawHtml = await fs.readFile(indexHtmlPath, 'utf-8');
+        const rawApiBase = (process.env.VITE_API_BASE_URL || process.env.RENDER_EXTERNAL_URL || '').trim();
+        const normalizedApiBase = rawApiBase
+          ? /^https?:\/\//i.test(rawApiBase)
+            ? rawApiBase.replace(/\/+$/, '')
+            : `https://${rawApiBase.replace(/\/+$/, '')}`
+          : '';
         const runtimeConfig = {
-          apiBaseUrl: process.env.VITE_API_BASE_URL || process.env.RENDER_EXTERNAL_URL || '',
+          apiBaseUrl: normalizedApiBase,
           deployedAt: Date.now()
         };
         const scriptTag = `<script>window.__RUNTIME_CONFIG__ = ${JSON.stringify(runtimeConfig)};</script>`;

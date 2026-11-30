@@ -34,7 +34,12 @@ import {
   deleteAdminNewsFromServer,
   saveAdminNewsToServer
 } from '../../services/api';
-import { ADMIN_EMAIL } from '../../firebase';
+import {
+  ADMIN_EMAIL,
+  isFirestoreReachable,
+  recheckFirestoreConnection,
+  subscribeFirestoreReachability
+} from '../../firebase';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
 interface StudioFirestoreNewsSectionProps {
@@ -117,8 +122,23 @@ export const StudioFirestoreNewsSection: React.FC<StudioFirestoreNewsSectionProp
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<NewsItem | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [firestoreReachable, setFirestoreReachable] = useState<boolean>(() => isFirestoreReachable());
 
   useEffect(() => {
+    return subscribeFirestoreReachability(setFirestoreReachable);
+  }, []);
+
+  useEffect(() => {
+    if (subGeneration > 0) {
+      void recheckFirestoreConnection();
+    }
+  }, [subGeneration]);
+
+  useEffect(() => {
+    if (!firestoreReachable) {
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     setFetchError(null);
     const unsubscribe = subscribeNewsItems(
@@ -134,7 +154,7 @@ export const StudioFirestoreNewsSection: React.FC<StudioFirestoreNewsSectionProp
       }
     );
     return () => unsubscribe();
-  }, [subGeneration]);
+  }, [subGeneration, firestoreReachable]);
 
   useEffect(() => {
     setPreviewFailed(false);

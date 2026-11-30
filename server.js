@@ -1,10 +1,19 @@
+var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require : typeof Proxy !== "undefined" ? new Proxy(x, {
+  get: (a, b) => (typeof require !== "undefined" ? require : a)[b]
+}) : x)(function(x) {
+  if (typeof require !== "undefined") return require.apply(this, arguments);
+  throw Error('Dynamic require of "' + x + '" is not supported');
+});
+
 // server.ts
-import dotenv from "dotenv";
-import fsSync2 from "fs";
+import dotenv2 from "dotenv";
+import fsSync4 from "fs";
 import http from "http";
 import express from "express";
-import path5 from "path";
-import fs5 from "fs/promises";
+import path9 from "path";
+import fs9 from "fs/promises";
+import { execFile } from "child_process";
+import { promisify } from "util";
 import { fileURLToPath } from "url";
 
 // server/crex-service.ts
@@ -1349,12 +1358,14 @@ import fs2 from "fs/promises";
 import path2 from "path";
 
 // server/webpush-service.ts
+import dotenv from "dotenv";
 import fs from "fs/promises";
 import path from "path";
 import webpush from "web-push";
 var DATA_DIR = path.resolve(process.cwd(), "data");
 var SUBS_FILE = path.join(DATA_DIR, "push-subscriptions.json");
 var KEYS_FILE = path.join(DATA_DIR, "vapid-keys.json");
+var PERMANENT_FAILURE_STATUSES = /* @__PURE__ */ new Set([400, 401, 403, 404, 410]);
 var WebPushService = class {
   constructor() {
     this.subs = /* @__PURE__ */ new Map();
@@ -1364,6 +1375,10 @@ var WebPushService = class {
     });
   }
   async init() {
+    try {
+      dotenv.config({ quiet: true });
+    } catch {
+    }
     await fs.mkdir(DATA_DIR, { recursive: true });
     let pub = (process.env.VAPID_PUBLIC_KEY || "").trim();
     let priv = (process.env.VAPID_PRIVATE_KEY || "").trim();
@@ -1383,10 +1398,26 @@ var WebPushService = class {
     }
     this.publicKey = pub;
     webpush.setVapidDetails(process.env.VAPID_SUBJECT || "mailto:admin@example.com", pub, priv);
+    let prunedOnBoot = false;
     try {
       const list = JSON.parse(await fs.readFile(SUBS_FILE, "utf-8"));
-      if (Array.isArray(list)) list.forEach((s) => s?.endpoint && this.subs.set(s.endpoint, s));
+      if (Array.isArray(list)) {
+        for (const s of list) {
+          if (!s?.endpoint || !s?.keys?.p256dh || !s?.keys?.auth) {
+            prunedOnBoot = true;
+            continue;
+          }
+          if (s.vapidPublicKey && s.vapidPublicKey !== this.publicKey) {
+            prunedOnBoot = true;
+            continue;
+          }
+          this.subs.set(s.endpoint, s);
+        }
+      }
     } catch {
+    }
+    if (prunedOnBoot) {
+      await this.save();
     }
   }
   async save() {
@@ -1405,15 +1436,23 @@ var WebPushService = class {
   }
   async subscribe(sub) {
     await this.ready;
-    if (!sub?.endpoint || !sub?.keys?.p256dh || !sub?.keys?.auth) {
+    if (!sub?.endpoint || typeof sub.endpoint !== "string" || !/^https:\/\//i.test(sub.endpoint) || !sub?.keys?.p256dh || !sub?.keys?.auth) {
       throw new Error("Invalid push subscription");
     }
-    this.subs.set(sub.endpoint, { endpoint: sub.endpoint, keys: sub.keys, addedAt: Date.now() });
+    this.subs.set(sub.endpoint, {
+      endpoint: sub.endpoint,
+      keys: {
+        p256dh: String(sub.keys.p256dh),
+        auth: String(sub.keys.auth)
+      },
+      vapidPublicKey: this.publicKey,
+      addedAt: Date.now()
+    });
     await this.save();
   }
   async unsubscribe(endpoint) {
     await this.ready;
-    if (this.subs.delete(endpoint)) await this.save();
+    if (endpoint && this.subs.delete(endpoint)) await this.save();
   }
   async broadcast(payload) {
     await this.ready;
@@ -1432,16 +1471,24 @@ var WebPushService = class {
       }
     });
     let sent = 0;
-    let failed = 0;
+    let transientFailed = 0;
     const dead = [];
     await Promise.all(
       Array.from(this.subs.values()).map(async (s) => {
         try {
-          await webpush.sendNotification(s, message, { TTL: 120, urgency: "high" });
+          await webpush.sendNotification(
+            { endpoint: s.endpoint, keys: s.keys },
+            message,
+            { TTL: 120, urgency: "high" }
+          );
           sent++;
         } catch (err) {
-          failed++;
-          if (err?.statusCode === 404 || err?.statusCode === 410) dead.push(s.endpoint);
+          const status = Number(err?.statusCode);
+          if (PERMANENT_FAILURE_STATUSES.has(status)) {
+            dead.push(s.endpoint);
+          } else {
+            transientFailed++;
+          }
         }
       })
     );
@@ -1449,8 +1496,14 @@ var WebPushService = class {
       dead.forEach((e) => this.subs.delete(e));
       await this.save();
     }
-    if (sent || failed) console.log(`[WebPush] Sent=${sent} Failed=${failed}`);
-    return { sent, failed };
+    if (sent > 0) {
+      console.log(`[WebPush] Delivered=${sent}${dead.length ? ` Pruned=${dead.length}` : ""}`);
+    } else if (dead.length > 0) {
+      console.log(`[WebPush] Pruned ${dead.length} expired/mismatched subscription(s).`);
+    } else if (transientFailed > 0) {
+      console.warn(`[WebPush] Temporary push delivery retry needed (${transientFailed}).`);
+    }
+    return { sent, failed: transientFailed };
   }
 };
 var webPushService = new WebPushService();
@@ -2195,14 +2248,174 @@ var CrexService = class {
     this.autoTickTimer = null;
     this.lastSavedTimestamp = 0;
     this.livePlayerPhotos = /* @__PURE__ */ new Map();
+    this.customPlayerPhotos = /* @__PURE__ */ new Map();
+    this.customTeamFlags = /* @__PURE__ */ new Map();
     this.matchHistory = [...CACHED_LAST_5_MATCHES];
+    this.matchHighlights = /* @__PURE__ */ new Map();
     /**
      * Discovers all publicly accessible matches on CREX (Live & Upcoming)
      * Tracks newly listed matches and match status transitions
      */
     this.knownMatchIds = /* @__PURE__ */ new Set();
     this.matchStateMap = /* @__PURE__ */ new Map();
+    this.loadCustomPlayerPhotosSync();
     this.init();
+  }
+  loadCustomPlayerPhotosSync() {
+    try {
+      const file = path3.join(DATA_DIR3, "custom-player-photos.json");
+      if (__require("fs").existsSync(file)) {
+        const parsed = JSON.parse(__require("fs").readFileSync(file, "utf-8"));
+        if (parsed && typeof parsed === "object") {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === "string" && v.trim()) {
+              this.customPlayerPhotos.set(k, v.trim());
+            }
+          }
+        }
+      }
+    } catch {
+    }
+    try {
+      const flagFile = path3.join(DATA_DIR3, "custom-team-flags.json");
+      if (__require("fs").existsSync(flagFile)) {
+        const parsed = JSON.parse(__require("fs").readFileSync(flagFile, "utf-8"));
+        if (parsed && typeof parsed === "object") {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === "string" && v.trim()) {
+              this.customTeamFlags.set(k, v.trim());
+            }
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  async saveCustomPlayerPhotos() {
+    try {
+      await fs3.mkdir(DATA_DIR3, { recursive: true });
+      const file = path3.join(DATA_DIR3, "custom-player-photos.json");
+      const obj = Object.fromEntries(this.customPlayerPhotos.entries());
+      await fs3.writeFile(file, JSON.stringify(obj, null, 2), "utf-8");
+    } catch (err) {
+      console.warn("[CrexService] Failed to save custom player photos:", err);
+    }
+  }
+  async saveCustomTeamFlags() {
+    try {
+      await fs3.mkdir(DATA_DIR3, { recursive: true });
+      const file = path3.join(DATA_DIR3, "custom-team-flags.json");
+      const obj = Object.fromEntries(this.customTeamFlags.entries());
+      await fs3.writeFile(file, JSON.stringify(obj, null, 2), "utf-8");
+    } catch (err) {
+      console.warn("[CrexService] Failed to save custom team flags:", err);
+    }
+  }
+  getCustomTeamFlag(teamCodeOrName) {
+    if (!teamCodeOrName) return void 0;
+    const raw = teamCodeOrName.trim().toUpperCase();
+    if (!raw) return void 0;
+    if (this.customTeamFlags.has(raw)) return this.customTeamFlags.get(raw);
+    const norm = normalizeTeamCode(raw);
+    if (norm && this.customTeamFlags.has(norm)) return this.customTeamFlags.get(norm);
+    return void 0;
+  }
+  getAllCustomMedia() {
+    return {
+      players: Object.fromEntries(this.customPlayerPhotos.entries()),
+      teams: Object.fromEntries(this.customTeamFlags.entries())
+    };
+  }
+  async setCustomTeamFlag(teamCode, logoUrl, teamName, role) {
+    const state = this.currentData?.state || null;
+    const cleanUrl = (logoUrl || "").trim();
+    const resolvedCode = (teamCode || (role === "bowling" ? state?.bowlingTeam?.code : state?.battingTeam?.code) || "").trim().toUpperCase();
+    const resolvedName = (teamName || (role === "bowling" ? state?.bowlingTeam?.name : state?.battingTeam?.name) || "").trim().toUpperCase();
+    const normCode = resolvedCode ? normalizeTeamCode(resolvedCode) : "";
+    const keys = [resolvedCode, normCode, resolvedName].filter(Boolean);
+    for (const k of keys) {
+      if (cleanUrl) {
+        this.customTeamFlags.set(k, cleanUrl);
+      } else {
+        this.customTeamFlags.delete(k);
+      }
+    }
+    await this.saveCustomTeamFlags();
+    if (state) {
+      const batNorm = normalizeTeamCode(state.battingTeam.code || state.battingTeam.name || "");
+      const bowlNorm = normalizeTeamCode(state.bowlingTeam.code || state.bowlingTeam.name || "");
+      if (role === "batting" || normCode && batNorm === normCode) {
+        state.battingTeam.logoUrl = cleanUrl || `/api/team/flag/${encodeURIComponent(batNorm || "CRX")}`;
+      }
+      if (role === "bowling" || normCode && bowlNorm === normCode) {
+        state.bowlingTeam.logoUrl = cleanUrl || `/api/team/flag/${encodeURIComponent(bowlNorm || "CRX")}`;
+      }
+      this.enrichPlayerImages(state);
+      state.lastUpdated = Date.now();
+      await this.saveToDisk();
+      this.broadcastUpdate();
+    }
+    return state;
+  }
+  getCustomPlayerPhoto(name, team) {
+    if (!name) return void 0;
+    const clean = normalizePlayerName(name);
+    if (!clean) return void 0;
+    if (team) {
+      const teamCode = normalizeTeamCode(team);
+      if (teamCode) {
+        const teamKey = `${teamCode}:${clean}`;
+        if (this.customPlayerPhotos.has(teamKey)) {
+          return this.customPlayerPhotos.get(teamKey);
+        }
+      }
+    }
+    return this.customPlayerPhotos.get(clean);
+  }
+  async setCustomPlayerPhoto(role, imageUrl, playerName, teamCode) {
+    const state = this.currentData?.state || null;
+    const targetPlayer = role === "striker" ? state?.striker : role === "nonStriker" ? state?.nonStriker : role === "bowler" ? state?.currentBowler : void 0;
+    const resolvedName = (playerName || targetPlayer?.name || "").trim();
+    const resolvedTeam = (teamCode || (role === "bowler" ? state?.bowlingTeam?.code : state?.battingTeam?.code) || "").trim();
+    const cleanUrl = (imageUrl || "").trim();
+    if (resolvedName) {
+      const cleanName = normalizePlayerName(resolvedName);
+      const normTeam = resolvedTeam ? normalizeTeamCode(resolvedTeam) : "";
+      if (cleanUrl) {
+        this.customPlayerPhotos.set(cleanName, cleanUrl);
+        if (normTeam) {
+          this.customPlayerPhotos.set(`${normTeam}:${cleanName}`, cleanUrl);
+        }
+      } else {
+        this.customPlayerPhotos.delete(cleanName);
+        if (normTeam) {
+          this.customPlayerPhotos.delete(`${normTeam}:${cleanName}`);
+        }
+      }
+      await this.saveCustomPlayerPhotos();
+    }
+    if (state) {
+      const cleanNormName = normalizePlayerName(resolvedName);
+      const applyOrClear = (p) => {
+        if (!p) return;
+        if (targetPlayer === p || cleanNormName && normalizePlayerName(p.name) === cleanNormName) {
+          if (cleanUrl) p.imageUrl = cleanUrl;
+          else delete p.imageUrl;
+        }
+      };
+      applyOrClear(state.striker);
+      applyOrClear(state.nonStriker);
+      applyOrClear(state.currentBowler);
+      [state.scorecards?.firstInnings, state.scorecards?.secondInnings].forEach((inn) => {
+        inn?.batting?.forEach(applyOrClear);
+        inn?.bowling?.forEach(applyOrClear);
+      });
+      this.enrichPlayerImages(state);
+      state.lastUpdated = Date.now();
+      await this.saveToDisk();
+      this.broadcastUpdate();
+    }
+    return state;
   }
   registerPlayerPhoto(name, url, team) {
     if (!name || !url) return;
@@ -2263,9 +2476,13 @@ var CrexService = class {
               crexMatchId: parsed.crexMatchId || "m88291",
               matchTitle: parsed.matchTitle || parsed.matchState.title,
               connectedAt: parsed.connectedAt || Date.now(),
-              lastSyncedAt: Date.now(),
+              lastSyncedAt: parsed.lastSyncedAt || Date.now(),
               syncIntervalMs: parsed.syncIntervalMs || 3e3,
               isAutoSyncEnabled: parsed.isAutoSyncEnabled ?? true,
+              dataSourceMode: parsed.dataSourceMode === "manual" || parsed.isAutoSyncEnabled === false ? "manual" : "auto",
+              syncStatus: parsed.syncStatus || (parsed.dataSourceMode === "manual" || parsed.isAutoSyncEnabled === false ? "manual" : "ok"),
+              syncError: parsed.syncError,
+              lastSuccessfulSyncAt: parsed.lastSuccessfulSyncAt || parsed.lastSyncedAt,
               connectedBy: parsed.connectedBy || "Admin Studio",
               triggers: (() => {
                 const existing = parsed.triggers || DEFAULT_MATCH_TRIGGERS;
@@ -2370,20 +2587,103 @@ var CrexService = class {
       items: items.slice(0, limit)
     };
   }
+  captureHighlightsFromState(state) {
+    if (!state || !state.matchId) return;
+    const matchId = state.matchId;
+    const existing = this.matchHighlights.get(matchId) || [];
+    const byKey = /* @__PURE__ */ new Map();
+    for (const item of existing) {
+      byKey.set(`${item.type}:${item.innings}:${item.ballNumber || item.id}`, item);
+    }
+    const currentScore = `${state.battingTeam.shortName || state.battingTeam.code} ${state.battingTeam.score.runs}/${state.battingTeam.score.wickets}`;
+    const teamCode = state.battingTeam.shortName || state.battingTeam.code;
+    for (const ball of state.recentBalls || []) {
+      const type = ball.isWicket ? "wicket" : ball.isSix ? "six" : ball.isFour ? "four" : null;
+      if (!type) continue;
+      const dedupeKey = `${type}:${state.currentInnings}:${ball.ballNumber || ball.id}`;
+      if (!byKey.has(dedupeKey)) {
+        byKey.set(dedupeKey, {
+          id: ball.id || `hl-${matchId}-${type}-${ball.ballNumber || Date.now()}`,
+          matchId,
+          innings: state.currentInnings,
+          type,
+          ballNumber: ball.ballNumber || `${state.battingTeam.score.overs}.${state.battingTeam.score.balls}`,
+          runs: ball.runs ?? (type === "six" ? 6 : type === "four" ? 4 : 0),
+          batsmanName: ball.batsmanName || state.striker?.name || "Batter",
+          bowlerName: ball.bowlerName || state.currentBowler?.name || "Bowler",
+          wicketType: ball.wicketType,
+          teamCode,
+          teamScore: currentScore,
+          commentary: ball.commentary || (type === "wicket" ? `Wicket! ${ball.batsmanName || "Batter"} dismissed` : type === "six" ? `Maximum SIX by ${ball.batsmanName || "Batter"}` : `Crisp FOUR by ${ball.batsmanName || "Batter"}`),
+          timestamp: ball.timestamp || Date.now()
+        });
+      }
+    }
+    const captureFow = (innings, fowList, scTeamCode) => {
+      if (!Array.isArray(fowList)) return;
+      for (const fow of fowList) {
+        if (!fow.playerOut) continue;
+        const dedupeKey = `wicket:${innings}:${fow.over || `fow-${fow.wicketNumber}`}`;
+        if (!byKey.has(dedupeKey)) {
+          byKey.set(dedupeKey, {
+            id: `hl-fow-${matchId}-${innings}-${fow.wicketNumber}-${fow.over || "ov"}`,
+            matchId,
+            innings,
+            type: "wicket",
+            ballNumber: fow.over || "-",
+            runs: 0,
+            batsmanName: fow.playerOut,
+            bowlerName: state.currentBowler?.shortName || state.currentBowler?.name || "",
+            teamCode: scTeamCode || teamCode,
+            teamScore: `${scTeamCode || teamCode} ${fow.score}/${fow.wicketNumber}`,
+            commentary: `Wicket #${fow.wicketNumber}: ${fow.playerOut} dismissed at ${fow.score}/${fow.wicketNumber}`,
+            timestamp: state.lastUpdated || Date.now()
+          });
+        }
+      }
+    };
+    captureFow(1, state.scorecards?.firstInnings?.fallOfWickets, state.scorecards?.firstInnings?.teamCode);
+    captureFow(2, state.scorecards?.secondInnings?.fallOfWickets, state.scorecards?.secondInnings?.teamCode);
+    const sorted = Array.from(byKey.values()).sort((a, b) => b.timestamp - a.timestamp).slice(0, 60);
+    this.matchHighlights.set(matchId, sorted);
+  }
+  getMatchHighlights(limit = 30) {
+    const state = this.currentData?.state;
+    if (!state) {
+      return { items: [] };
+    }
+    this.captureHighlightsFromState(state);
+    const items = (this.matchHighlights.get(state.matchId) || []).slice(0, limit);
+    return {
+      matchId: state.matchId,
+      matchTitle: state.title,
+      items
+    };
+  }
   // Ensures striker, non-striker, bowler, and all scorecard rows have verified photos & IDs, and team flags are dynamic
   enrichPlayerImages(state) {
     if (!state) return;
     const batTeamCode = normalizeTeamCode(state.battingTeam.code || state.battingTeam.name || "CRX");
     const bowlTeamCode = normalizeTeamCode(state.bowlingTeam.code || state.bowlingTeam.name || "CRX");
-    if (!state.battingTeam.logoUrl || state.battingTeam.logoUrl.includes("icc-cricket.com")) {
+    const customBatFlag = this.getCustomTeamFlag(batTeamCode) || this.getCustomTeamFlag(state.battingTeam.name);
+    if (customBatFlag) {
+      state.battingTeam.logoUrl = customBatFlag;
+    } else if (!state.battingTeam.logoUrl || state.battingTeam.logoUrl.includes("icc-cricket.com")) {
       state.battingTeam.logoUrl = `/api/team/flag/${encodeURIComponent(batTeamCode)}`;
     }
-    if (!state.bowlingTeam.logoUrl || state.bowlingTeam.logoUrl.includes("icc-cricket.com")) {
+    const customBowlFlag = this.getCustomTeamFlag(bowlTeamCode) || this.getCustomTeamFlag(state.bowlingTeam.name);
+    if (customBowlFlag) {
+      state.bowlingTeam.logoUrl = customBowlFlag;
+    } else if (!state.bowlingTeam.logoUrl || state.bowlingTeam.logoUrl.includes("icc-cricket.com")) {
       state.bowlingTeam.logoUrl = `/api/team/flag/${encodeURIComponent(bowlTeamCode)}`;
     }
+    const customStrikerPhoto = this.getCustomPlayerPhoto(state.striker.name, batTeamCode);
     const liveStrikerPhoto = this.getPlayerPhoto(state.striker.name, batTeamCode);
     const strikerProfile = resolvePlayerProfile(state.striker.playerId, state.striker.name, batTeamCode);
-    if (liveStrikerPhoto) {
+    if (customStrikerPhoto) {
+      state.striker.imageUrl = customStrikerPhoto;
+    } else if (state.striker.imageUrl && state.striker.imageUrl.startsWith("/api/player/uploaded/")) {
+    } else if (liveStrikerPhoto) {
       state.striker.imageUrl = liveStrikerPhoto;
     } else if (strikerProfile?.imageUrl) {
       state.striker.playerId = strikerProfile.id;
@@ -2393,9 +2693,13 @@ var CrexService = class {
     if (!state.striker.imageUrl || state.striker.imageUrl.includes("generic/male")) {
       state.striker.imageUrl = `/api/player/photo?name=${encodeURIComponent(state.striker.name)}&team=${encodeURIComponent(batTeamCode)}`;
     }
+    const customNonStrikerPhoto = this.getCustomPlayerPhoto(state.nonStriker.name, batTeamCode);
     const liveNonStrikerPhoto = this.getPlayerPhoto(state.nonStriker.name, batTeamCode);
     const nonStrikerProfile = resolvePlayerProfile(state.nonStriker.playerId, state.nonStriker.name, batTeamCode);
-    if (liveNonStrikerPhoto) {
+    if (customNonStrikerPhoto) {
+      state.nonStriker.imageUrl = customNonStrikerPhoto;
+    } else if (state.nonStriker.imageUrl && state.nonStriker.imageUrl.startsWith("/api/player/uploaded/")) {
+    } else if (liveNonStrikerPhoto) {
       state.nonStriker.imageUrl = liveNonStrikerPhoto;
     } else if (nonStrikerProfile?.imageUrl) {
       state.nonStriker.playerId = nonStrikerProfile.id;
@@ -2405,9 +2709,13 @@ var CrexService = class {
     if (!state.nonStriker.imageUrl || state.nonStriker.imageUrl.includes("generic/male")) {
       state.nonStriker.imageUrl = `/api/player/photo?name=${encodeURIComponent(state.nonStriker.name)}&team=${encodeURIComponent(batTeamCode)}`;
     }
+    const customBowlerPhoto = this.getCustomPlayerPhoto(state.currentBowler.name, bowlTeamCode);
     const liveBowlerPhoto = this.getPlayerPhoto(state.currentBowler.name, bowlTeamCode);
     const bowlerProfile = resolvePlayerProfile(state.currentBowler.playerId, state.currentBowler.name, bowlTeamCode);
-    if (liveBowlerPhoto) {
+    if (customBowlerPhoto) {
+      state.currentBowler.imageUrl = customBowlerPhoto;
+    } else if (state.currentBowler.imageUrl && state.currentBowler.imageUrl.startsWith("/api/player/uploaded/")) {
+    } else if (liveBowlerPhoto) {
       state.currentBowler.imageUrl = liveBowlerPhoto;
     } else if (bowlerProfile?.imageUrl) {
       state.currentBowler.playerId = bowlerProfile.id;
@@ -2422,9 +2730,13 @@ var CrexService = class {
       const inningsBatTeamCode = normalizeTeamCode(innings.teamCode || innings.teamName || batTeamCode);
       const inningsBowlTeamCode = inningsBatTeamCode === batTeamCode ? bowlTeamCode : batTeamCode;
       innings.batting.forEach((b) => {
+        const customPhoto = this.getCustomPlayerPhoto(b.name, inningsBatTeamCode);
         const livePhoto = this.getPlayerPhoto(b.name, inningsBatTeamCode);
         const p = resolvePlayerProfile(b.playerId, b.name, inningsBatTeamCode);
-        if (livePhoto) {
+        if (customPhoto) {
+          b.imageUrl = customPhoto;
+        } else if (b.imageUrl && b.imageUrl.startsWith("/api/player/uploaded/")) {
+        } else if (livePhoto) {
           b.imageUrl = livePhoto;
         } else if (p?.imageUrl) {
           b.imageUrl = p.imageUrl;
@@ -2433,9 +2745,13 @@ var CrexService = class {
         }
       });
       innings.bowling.forEach((bw) => {
+        const customPhoto = this.getCustomPlayerPhoto(bw.name, inningsBowlTeamCode);
         const livePhoto = this.getPlayerPhoto(bw.name, inningsBowlTeamCode);
         const p = resolvePlayerProfile(bw.playerId, bw.name, inningsBowlTeamCode);
-        if (livePhoto) {
+        if (customPhoto) {
+          bw.imageUrl = customPhoto;
+        } else if (bw.imageUrl && bw.imageUrl.startsWith("/api/player/uploaded/")) {
+        } else if (livePhoto) {
           bw.imageUrl = livePhoto;
         } else if (p?.imageUrl) {
           bw.imageUrl = p.imageUrl;
@@ -2513,6 +2829,9 @@ var CrexService = class {
   }
   broadcastUpdate() {
     const active = this.getActiveMatch();
+    if (active.matchState) {
+      this.captureHighlightsFromState(active.matchState);
+    }
     const payload = JSON.stringify(active);
     for (const client of this.sseClients) {
       try {
@@ -2548,9 +2867,11 @@ var CrexService = class {
       return this.connectPresetMatch(preset.id, connectedBy);
     }
     let fetchedState = null;
+    let liveSyncSucceeded = false;
     if (cleanInput.startsWith("http://") || cleanInput.startsWith("https://")) {
       try {
-        fetchedState = await this.scrapeCrexMatch(cleanInput);
+        fetchedState = await this.scrapeCrexMatch(cleanInput, true);
+        liveSyncSucceeded = Boolean(fetchedState);
       } catch (e) {
         console.warn("CREX direct scraper warning, building verified state:", e);
       }
@@ -2559,6 +2880,7 @@ var CrexService = class {
       fetchedState = this.buildVerifiedFallbackMatch(cleanInput);
     }
     this.enrichPlayerImages(fetchedState);
+    const isHttpUrl = cleanInput.startsWith("http://") || cleanInput.startsWith("https://");
     const config = {
       activeMatchId: fetchedState.matchId,
       crexUrl: cleanInput.startsWith("http") ? cleanInput : `https://crex.live/scoreboard/${cleanInput}`,
@@ -2568,6 +2890,10 @@ var CrexService = class {
       lastSyncedAt: Date.now(),
       syncIntervalMs: 3e3,
       isAutoSyncEnabled: true,
+      dataSourceMode: "auto",
+      syncStatus: isHttpUrl && !liveSyncSucceeded ? "failed" : "ok",
+      syncError: isHttpUrl && !liveSyncSucceeded ? "Sync band hai, Manual mode on karein." : void 0,
+      lastSuccessfulSyncAt: liveSyncSucceeded ? Date.now() : void 0,
       connectedBy,
       triggers: this.currentData?.config.triggers || DEFAULT_MATCH_TRIGGERS
     };
@@ -2600,6 +2926,9 @@ var CrexService = class {
       lastSyncedAt: Date.now(),
       syncIntervalMs: 3e3,
       isAutoSyncEnabled: true,
+      dataSourceMode: "auto",
+      syncStatus: "ok",
+      lastSuccessfulSyncAt: Date.now(),
       connectedBy,
       triggers: this.currentData?.config.triggers || DEFAULT_MATCH_TRIGGERS
     };
@@ -2618,44 +2947,142 @@ var CrexService = class {
     this.broadcastUpdate();
   }
   setAutoSync(enabled) {
-    if (this.currentData?.config) {
-      this.currentData.config.isAutoSyncEnabled = enabled;
-      this.saveToDisk();
+    void this.setDataSourceMode(enabled ? "auto" : "manual");
+  }
+  async setDataSourceMode(mode) {
+    if (!this.currentData || !this.currentData.state) {
+      const initialState = this.buildIndAusMatch();
+      this.enrichPlayerImages(initialState);
+      this.currentData = {
+        config: {
+          activeMatchId: initialState.matchId,
+          crexUrl: "",
+          crexMatchId: "",
+          matchTitle: initialState.title,
+          connectedAt: Date.now(),
+          lastSyncedAt: Date.now(),
+          syncIntervalMs: 3e3,
+          isAutoSyncEnabled: mode === "auto",
+          dataSourceMode: mode,
+          syncStatus: mode === "manual" ? "manual" : "ok",
+          connectedBy: "Admin Studio",
+          triggers: DEFAULT_MATCH_TRIGGERS
+        },
+        state: initialState
+      };
+    } else {
+      this.currentData.config.dataSourceMode = mode;
+      this.currentData.config.isAutoSyncEnabled = mode === "auto";
+      if (mode === "manual") {
+        this.currentData.config.syncStatus = "manual";
+        delete this.currentData.config.syncError;
+      } else {
+        this.currentData.config.syncStatus = "ok";
+        delete this.currentData.config.syncError;
+      }
+    }
+    await this.saveToDisk();
+    this.broadcastUpdate();
+    if (mode === "auto") {
+      void this.tryAutoSyncOnce();
+    }
+    return this.currentData.config;
+  }
+  async tryAutoSyncOnce() {
+    if (!this.currentData || !this.currentData.state) {
+      return { success: false, error: "No active match" };
+    }
+    const config = this.currentData.config;
+    if (config.dataSourceMode === "manual" || !config.isAutoSyncEnabled) {
+      return { success: false, error: "Manual mode active" };
+    }
+    if (config.crexUrl && config.crexUrl.startsWith("http")) {
+      try {
+        const fresh = await this.scrapeCrexMatch(config.crexUrl, true);
+        if (fresh && fresh.battingTeam && fresh.battingTeam.score) {
+          const prev = this.currentData.state;
+          if (prev.matchId) {
+            fresh.matchId = prev.matchId;
+          }
+          const prevRuns = Number(prev.battingTeam?.score?.runs || 0);
+          const currRuns = Number(fresh.battingTeam.score.runs || 0);
+          const prevWkts = Number(prev.battingTeam?.score?.wickets || 0);
+          const currWkts = Number(fresh.battingTeam.score.wickets || 0);
+          const prevTotalBalls = Number(prev.battingTeam?.score?.overs || 0) * 6 + Number(prev.battingTeam?.score?.balls || 0);
+          const currTotalBalls = Number(fresh.battingTeam.score.overs || 0) * 6 + Number(fresh.battingTeam.score.balls || 0);
+          const dRuns = currRuns - prevRuns;
+          const dWkts = currWkts - prevWkts;
+          const dBalls = currTotalBalls - prevTotalBalls;
+          const existingBalls = Array.isArray(prev.recentBalls) ? prev.recentBalls : [];
+          if (dRuns === 0 && dWkts === 0 && dBalls === 0) {
+            fresh.recentBalls = existingBalls;
+            if (prev.notificationAlert) {
+              fresh.notificationAlert = prev.notificationAlert;
+            }
+          } else if (dWkts >= 0 && dWkts <= 1 && dRuns >= 0 && dRuns <= 7 && dBalls >= 0 && dBalls <= 2) {
+            const isWicket = dWkts === 1;
+            const isSix = !isWicket && dRuns === 6;
+            const isFour = !isWicket && dRuns === 4;
+            const batsmanName = fresh.striker?.shortName || fresh.striker?.name || prev.striker?.name || "Batter";
+            const bowlerName = fresh.currentBowler?.shortName || fresh.currentBowler?.name || prev.currentBowler?.name || "Bowler";
+            const ov = fresh.battingTeam.score.overs;
+            const bl = fresh.battingTeam.score.balls;
+            const inferredBall = {
+              id: `live_${Date.now()}_${ov}_${bl}_${dRuns}_${dWkts}`,
+              ballNumber: `${ov}.${bl}`,
+              overNumber: ov,
+              ballInOver: bl,
+              runs: isWicket ? 0 : dRuns,
+              isWicket,
+              isFour,
+              isSix,
+              isExtra: false,
+              batsmanName,
+              bowlerName,
+              commentary: isWicket ? `WICKET! ${batsmanName} dismissed.` : isSix ? `SIX! ${batsmanName} hits it over the boundary!` : isFour ? `FOUR! ${batsmanName} sends it to the boundary!` : dRuns === 0 ? `Dot ball.` : `${batsmanName} scores ${dRuns} run${dRuns === 1 ? "" : "s"}.`,
+              timestamp: Date.now()
+            };
+            fresh.recentBalls = [inferredBall, ...existingBalls].slice(0, 24);
+          } else {
+            fresh.recentBalls = existingBalls;
+          }
+          this.enrichPlayerImages(fresh);
+          this.currentData.state = fresh;
+          config.matchTitle = fresh.title;
+          config.lastSyncedAt = Date.now();
+          config.lastSuccessfulSyncAt = Date.now();
+          config.syncStatus = "ok";
+          delete config.syncError;
+          await this.saveToDisk();
+          this.broadcastUpdate();
+          return { success: true };
+        }
+      } catch (err) {
+        console.warn("Auto-sync check failed:", err);
+      }
+    }
+    const prevStatus = config.syncStatus;
+    const prevError = config.syncError;
+    config.syncStatus = "failed";
+    config.syncError = "Sync band hai, Manual mode on karein.";
+    if (prevStatus !== "failed" || prevError !== config.syncError) {
+      await this.saveToDisk();
       this.broadcastUpdate();
     }
+    return { success: false, error: config.syncError };
   }
-  // Realistic simulation tick engine: advances balls, overs, wickets, boundaries
-  // Keeps the Android app, Broadcast Studio, and OBS overlay updated with real-time CREX updates
+  // Background auto-sync engine: keeps Broadcast, OBS, and Android updated without losing last score if sync fails
   startLiveEngine() {
     if (this.autoTickTimer) clearInterval(this.autoTickTimer);
     this.autoTickTimer = setInterval(async () => {
-      if (!this.currentData || !this.currentData.state || !this.currentData.config.isAutoSyncEnabled) {
+      if (!this.currentData || !this.currentData.state) {
         return;
       }
       const config = this.currentData.config;
-      if (config.crexUrl && config.crexUrl.startsWith("http")) {
-        try {
-          const fresh = await this.scrapeCrexMatch(config.crexUrl);
-          if (fresh && fresh.battingTeam && fresh.battingTeam.score) {
-            this.currentData.state = fresh;
-            config.lastSyncedAt = Date.now();
-            this.broadcastUpdate();
-            this.saveToDisk();
-            return;
-          }
-        } catch (err) {
-          console.warn("Periodic CREX scraper sync check:", err);
-        }
+      if (config.dataSourceMode === "manual" || !config.isAutoSyncEnabled) {
+        return;
       }
-      const state = this.currentData.state;
-      if (state.gameState !== "live") return;
-      this.advanceBall(state);
-      this.currentData.config.lastSyncedAt = Date.now();
-      state.lastUpdated = Date.now();
-      this.broadcastUpdate();
-      if (Date.now() - this.lastSavedTimestamp > 15e3) {
-        this.saveToDisk();
-      }
+      await this.tryAutoSyncOnce();
     }, 6e3);
   }
   // Admin action: trigger a specific ball or notification event (4, 6, Wicket, 30, 50, 100, 150, 200, 3W, 4W, 5W, Maiden, Innings Break, Match Result)
@@ -2667,9 +3094,218 @@ var CrexService = class {
     this.broadcastUpdate();
     this.saveToDisk();
   }
-  // Admin action: Directly update live scores, teams, batsmen, bowler, target, or DLS parameters
+  buildShortName(name) {
+    const clean = (name || "").trim();
+    if (!clean) return "Player";
+    const parts = clean.split(/\s+/);
+    if (parts.length >= 2) {
+      return `${parts[0][0].toUpperCase()} ${parts.slice(1).join(" ")}`;
+    }
+    return clean;
+  }
+  formatDeliveryChipToBallEvent(token, indexFromStart, overNum, batsmanName, bowlerName) {
+    const clean = String(token).trim();
+    const lower = clean.toLowerCase();
+    const isWicket = lower === "w" || lower === "wicket";
+    const isWide = lower === "wd" || lower === "wide";
+    const isNoBall = lower === "nb" || lower === "noball" || lower === "no-ball";
+    const parsedNum = parseInt(clean, 10);
+    const runs = isWicket ? 0 : isWide || isNoBall ? 1 : !isNaN(parsedNum) ? Math.max(0, parsedNum) : 0;
+    const isFour = !isWicket && !isWide && !isNoBall && runs === 4;
+    const isSix = !isWicket && !isWide && !isNoBall && runs === 6;
+    let commentary = `${batsmanName} takes ${runs} run${runs === 1 ? "" : "s"}.`;
+    if (isWicket) commentary = `OUT! ${bowlerName} strikes, ${batsmanName} departs!`;
+    else if (isWide) commentary = `Wide ball signaled by the umpire.`;
+    else if (isNoBall) commentary = `No ball! Extra run added.`;
+    else if (isSix) commentary = `MAXIMUM SIX! ${batsmanName} sends it soaring into the stands!`;
+    else if (isFour) commentary = `FOUR! ${batsmanName} finds the boundary rope cleanly!`;
+    else if (runs === 0) commentary = `Dot ball, solid defensive stroke.`;
+    const ballInOver = Math.min(6, Math.max(1, indexFromStart + 1));
+    return {
+      id: `manual_ball_${Date.now()}_${indexFromStart}_${Math.random().toString(36).slice(2, 6)}`,
+      ballNumber: `${overNum}.${ballInOver}`,
+      overNumber: overNum,
+      ballInOver,
+      runs,
+      isWicket,
+      isFour,
+      isSix,
+      isExtra: isWide || isNoBall,
+      extraType: isWide ? "wide" : isNoBall ? "no-ball" : void 0,
+      batsmanName,
+      bowlerName,
+      commentary,
+      timestamp: Date.now() - indexFromStart * 1e3
+    };
+  }
+  // Admin Manual Mode: Record a single delivery (0,1,2,3,4,6,W,wd,nb) and auto-update score, overs, striker, bowler, partnership & deliveries
+  async recordManualBall(outcome) {
+    if (!this.currentData?.state) {
+      await this.setDataSourceMode("manual");
+    }
+    const state = this.currentData.state;
+    const bat = state.battingTeam;
+    let runsScored = 0;
+    let batterRuns = 0;
+    let isLegal = true;
+    let isW = false;
+    let is4 = false;
+    let is6 = false;
+    let extraType;
+    let comment = "";
+    switch (outcome) {
+      case "0":
+        runsScored = 0;
+        batterRuns = 0;
+        comment = `Good delivery from ${state.currentBowler.shortName}, defended solidly for no run.`;
+        break;
+      case "1":
+        runsScored = 1;
+        batterRuns = 1;
+        comment = `${state.striker.shortName} nudges it into the gap for a quick single.`;
+        break;
+      case "2":
+        runsScored = 2;
+        batterRuns = 2;
+        comment = `Placed into the deep, comfortable couple of runs taken.`;
+        break;
+      case "3":
+        runsScored = 3;
+        batterRuns = 3;
+        comment = `Great running between the wickets! Three runs added.`;
+        break;
+      case "4":
+        runsScored = 4;
+        batterRuns = 4;
+        is4 = true;
+        comment = `FOUR! ${state.striker.shortName} dispatches it cleanly to the boundary!`;
+        break;
+      case "6":
+        runsScored = 6;
+        batterRuns = 6;
+        is6 = true;
+        comment = `SIX! Massive strike by ${state.striker.shortName} over the ropes!`;
+        break;
+      case "W":
+        runsScored = 0;
+        batterRuns = 0;
+        isW = true;
+        comment = `WICKET! ${state.currentBowler.shortName} breaks through and dismisses ${state.striker.name}!`;
+        break;
+      case "wd":
+        runsScored = 1;
+        batterRuns = 0;
+        isLegal = false;
+        extraType = "wide";
+        comment = `Wide ball down the leg side, 1 extra run added.`;
+        break;
+      case "nb":
+        runsScored = 1;
+        batterRuns = 0;
+        isLegal = false;
+        extraType = "no-ball";
+        comment = `No ball! Overstepped by ${state.currentBowler.shortName}, 1 extra run.`;
+        break;
+    }
+    const overNum = bat.score.overs;
+    const nextBallInOver = isLegal ? bat.score.balls + 1 : Math.max(1, bat.score.balls);
+    const ballStr = `${overNum}.${nextBallInOver}`;
+    bat.score.runs += runsScored;
+    state.currentBowler.runs += runsScored;
+    if (!state.currentPartnership) {
+      state.currentPartnership = {
+        runs: 0,
+        balls: 0,
+        player1Runs: state.striker.runs,
+        player2Runs: state.nonStriker.runs
+      };
+    }
+    const strikerNameBeforeBall = state.striker.shortName || state.striker.name;
+    if (isW) {
+      bat.score.wickets = Math.min(10, bat.score.wickets + 1);
+      state.currentBowler.wickets += 1;
+      state.striker.balls += 1;
+      state.striker.strikeRate = state.striker.balls > 0 ? Number((state.striker.runs / state.striker.balls * 100).toFixed(1)) : 0;
+      state.currentPartnership.balls += 1;
+    } else if (extraType === "wide" || extraType === "no-ball") {
+      state.currentPartnership.runs += runsScored;
+    } else {
+      state.striker.runs += batterRuns;
+      state.striker.balls += 1;
+      if (is4) state.striker.fours += 1;
+      if (is6) state.striker.sixes += 1;
+      state.striker.strikeRate = state.striker.balls > 0 ? Number((state.striker.runs / state.striker.balls * 100).toFixed(1)) : 0;
+      state.currentPartnership.runs += batterRuns;
+      state.currentPartnership.balls += 1;
+      state.currentPartnership.player1Runs += batterRuns;
+    }
+    if (isLegal) {
+      if (nextBallInOver >= 6) {
+        bat.score.overs += 1;
+        bat.score.balls = 0;
+        state.currentBowler.overs = Math.floor(state.currentBowler.overs) + 1;
+        const tmpBatsman = state.striker;
+        state.striker = { ...state.nonStriker, isOnStrike: true };
+        state.nonStriker = { ...tmpBatsman, isOnStrike: false };
+        const tmpP1 = state.currentPartnership.player1Runs;
+        state.currentPartnership.player1Runs = state.currentPartnership.player2Runs;
+        state.currentPartnership.player2Runs = tmpP1;
+      } else {
+        bat.score.balls = nextBallInOver;
+        const curBowlerOv = Math.floor(state.currentBowler.overs);
+        const curBowlerBalls = Math.round((state.currentBowler.overs - curBowlerOv) * 10) + 1;
+        state.currentBowler.overs = curBowlerBalls >= 6 ? curBowlerOv + 1 : Number((curBowlerOv + curBowlerBalls / 10).toFixed(1));
+        if (!isW && batterRuns % 2 !== 0) {
+          const tmpBatsman = state.striker;
+          state.striker = { ...state.nonStriker, isOnStrike: true };
+          state.nonStriker = { ...tmpBatsman, isOnStrike: false };
+          const tmpP1 = state.currentPartnership.player1Runs;
+          state.currentPartnership.player1Runs = state.currentPartnership.player2Runs;
+          state.currentPartnership.player2Runs = tmpP1;
+        }
+      }
+    }
+    const totalBowlerOvers = state.currentBowler.overs;
+    const totalBowlerBalls = Math.floor(totalBowlerOvers) * 6 + Math.round(totalBowlerOvers % 1 * 10);
+    state.currentBowler.economy = totalBowlerBalls > 0 ? Number((state.currentBowler.runs / totalBowlerBalls * 6).toFixed(2)) : 0;
+    const totalTeamBalls = bat.score.overs * 6 + bat.score.balls;
+    state.currentRunRate = totalTeamBalls > 0 ? Number((bat.score.runs / totalTeamBalls * 6).toFixed(2)) : 0;
+    if (state.target && state.target > 0) {
+      const totalMatchOvers = state.matchType === "T10" ? 10 : state.matchType === "T20" ? 20 : state.matchType === "ODI" ? 50 : 90;
+      const totalMatchBalls = (state.dlsDetails?.applied ? state.dlsDetails.revisedOvers : totalMatchOvers) * 6;
+      const remainingRuns = Math.max(0, state.target - bat.score.runs);
+      const remainingBalls = Math.max(0, totalMatchBalls - totalTeamBalls);
+      state.requiredRuns = remainingRuns;
+      state.remainingBalls = remainingBalls;
+      state.requiredRunRate = remainingBalls > 0 ? Number((remainingRuns / remainingBalls * 6).toFixed(2)) : 0;
+    }
+    const newBall = {
+      id: `ball-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ballNumber: ballStr,
+      overNumber: overNum,
+      ballInOver: nextBallInOver,
+      runs: runsScored,
+      isWicket: isW,
+      isFour: is4,
+      isSix: is6,
+      isExtra: Boolean(extraType),
+      extraType,
+      batsmanName: strikerNameBeforeBall,
+      bowlerName: state.currentBowler.shortName || state.currentBowler.name,
+      commentary: comment,
+      timestamp: Date.now()
+    };
+    state.recentBalls = [newBall, ...state.recentBalls || []].slice(0, 24);
+    state.lastUpdated = Date.now();
+    this.currentData.config.lastSyncedAt = Date.now();
+    await this.saveToDisk();
+    this.broadcastUpdate();
+    return state;
+  }
+  // Admin action: Directly update live scores, teams, batsmen, bowler, partnership, deliveries, target, or DLS parameters
   async updateLiveScoreDetails(fields) {
     if (!this.currentData?.state) {
+      const initialState = this.buildIndAusMatch();
       this.currentData = {
         config: {
           activeMatchId: "m_live_" + Date.now(),
@@ -2679,47 +3315,217 @@ var CrexService = class {
           connectedAt: Date.now(),
           lastSyncedAt: Date.now(),
           syncIntervalMs: 3e3,
-          isAutoSyncEnabled: true,
-          connectedBy: "Admin Studio"
+          isAutoSyncEnabled: false,
+          dataSourceMode: "manual",
+          syncStatus: "manual",
+          connectedBy: "Admin Studio",
+          triggers: DEFAULT_MATCH_TRIGGERS
         },
-        state: this.buildIndAusMatch()
+        state: initialState
       };
     }
     const state = this.currentData.state;
-    if (fields.title) {
+    if (fields.title !== void 0) {
       state.title = fields.title;
       this.currentData.config.matchTitle = fields.title;
     }
-    if (fields.battingTeamName) {
+    if (fields.series !== void 0) state.series = fields.series;
+    if (fields.matchType !== void 0) state.matchType = fields.matchType;
+    if (fields.venue !== void 0) state.venue = fields.venue;
+    if (fields.toss !== void 0) state.toss = fields.toss;
+    if (fields.gameState !== void 0) state.gameState = fields.gameState;
+    if (fields.currentInnings !== void 0) state.currentInnings = fields.currentInnings;
+    if (fields.battingTeamName !== void 0) {
       state.battingTeam.name = fields.battingTeamName;
     }
-    if (fields.battingTeamCode) {
-      state.battingTeam.code = fields.battingTeamCode;
-      state.battingTeam.shortName = fields.battingTeamCode;
+    if (fields.battingTeamCode !== void 0) {
+      const norm = normalizeTeamCode(fields.battingTeamCode) || fields.battingTeamCode.toUpperCase();
+      state.battingTeam.code = norm;
+      state.battingTeam.shortName = norm;
+      const kTeam = KNOWN_TEAMS[norm.toLowerCase()] || KNOWN_TEAMS[state.battingTeam.name.toLowerCase()];
+      if (kTeam) {
+        state.battingTeam.primaryColor = kTeam.color1 || state.battingTeam.primaryColor;
+        state.battingTeam.secondaryColor = kTeam.color2 || state.battingTeam.secondaryColor;
+      }
+      state.battingTeam.logoUrl = `/api/team/flag/${encodeURIComponent(norm)}`;
+    } else if (fields.battingTeamName !== void 0) {
+      const kTeam = KNOWN_TEAMS[fields.battingTeamName.toLowerCase()];
+      if (kTeam) {
+        state.battingTeam.code = kTeam.code;
+        state.battingTeam.shortName = kTeam.code;
+        state.battingTeam.primaryColor = kTeam.color1 || state.battingTeam.primaryColor;
+        state.battingTeam.secondaryColor = kTeam.color2 || state.battingTeam.secondaryColor;
+        state.battingTeam.logoUrl = `/api/team/flag/${encodeURIComponent(kTeam.code)}`;
+      }
     }
-    if (fields.runs !== void 0) state.battingTeam.score.runs = fields.runs;
-    if (fields.wickets !== void 0) state.battingTeam.score.wickets = fields.wickets;
-    if (fields.overs !== void 0) state.battingTeam.score.overs = fields.overs;
-    if (fields.balls !== void 0) state.battingTeam.score.balls = fields.balls;
-    if (fields.bowlingTeamName) {
+    if (fields.runs !== void 0) state.battingTeam.score.runs = Number(fields.runs);
+    if (fields.wickets !== void 0) state.battingTeam.score.wickets = Math.min(10, Math.max(0, Number(fields.wickets)));
+    if (fields.overs !== void 0) state.battingTeam.score.overs = Math.max(0, Number(fields.overs));
+    if (fields.balls !== void 0) state.battingTeam.score.balls = Math.min(5, Math.max(0, Number(fields.balls)));
+    if (fields.currentRunRate !== void 0 && !isNaN(Number(fields.currentRunRate))) {
+      state.currentRunRate = Number(Number(fields.currentRunRate).toFixed(2));
+    } else if (fields.runs !== void 0 || fields.overs !== void 0 || fields.balls !== void 0) {
+      const totalTeamBalls = state.battingTeam.score.overs * 6 + state.battingTeam.score.balls;
+      state.currentRunRate = totalTeamBalls > 0 ? Number((state.battingTeam.score.runs / totalTeamBalls * 6).toFixed(2)) : 0;
+    }
+    if (fields.bowlingTeamName !== void 0) {
       state.bowlingTeam.name = fields.bowlingTeamName;
     }
-    if (fields.bowlingTeamCode) {
-      state.bowlingTeam.code = fields.bowlingTeamCode;
-      state.bowlingTeam.shortName = fields.bowlingTeamCode;
+    if (fields.bowlingTeamCode !== void 0) {
+      const norm = normalizeTeamCode(fields.bowlingTeamCode) || fields.bowlingTeamCode.toUpperCase();
+      state.bowlingTeam.code = norm;
+      state.bowlingTeam.shortName = norm;
+      const kTeam = KNOWN_TEAMS[norm.toLowerCase()] || KNOWN_TEAMS[state.bowlingTeam.name.toLowerCase()];
+      if (kTeam) {
+        state.bowlingTeam.primaryColor = kTeam.color1 || state.bowlingTeam.primaryColor;
+        state.bowlingTeam.secondaryColor = kTeam.color2 || state.bowlingTeam.secondaryColor;
+      }
+      state.bowlingTeam.logoUrl = `/api/team/flag/${encodeURIComponent(norm)}`;
+    } else if (fields.bowlingTeamName !== void 0) {
+      const kTeam = KNOWN_TEAMS[fields.bowlingTeamName.toLowerCase()];
+      if (kTeam) {
+        state.bowlingTeam.code = kTeam.code;
+        state.bowlingTeam.shortName = kTeam.code;
+        state.bowlingTeam.primaryColor = kTeam.color1 || state.bowlingTeam.primaryColor;
+        state.bowlingTeam.secondaryColor = kTeam.color2 || state.bowlingTeam.secondaryColor;
+        state.bowlingTeam.logoUrl = `/api/team/flag/${encodeURIComponent(kTeam.code)}`;
+      }
     }
-    if (fields.strikerName) {
+    if (fields.bowlingTeamRuns !== void 0) state.bowlingTeam.score.runs = Number(fields.bowlingTeamRuns);
+    if (fields.bowlingTeamWickets !== void 0) state.bowlingTeam.score.wickets = Math.min(10, Math.max(0, Number(fields.bowlingTeamWickets)));
+    if (fields.bowlingTeamOvers !== void 0) state.bowlingTeam.score.overs = Math.max(0, Number(fields.bowlingTeamOvers));
+    if (fields.bowlingTeamBalls !== void 0) state.bowlingTeam.score.balls = Math.min(5, Math.max(0, Number(fields.bowlingTeamBalls)));
+    if (fields.title === void 0 && (fields.battingTeamName !== void 0 || fields.bowlingTeamName !== void 0)) {
+      state.title = `${state.battingTeam.name} vs ${state.bowlingTeam.name}${state.series ? " - " + state.series : ""}`;
+      this.currentData.config.matchTitle = state.title;
+    }
+    if (fields.strikerName !== void 0) {
+      const prevName = state.striker.name;
       state.striker.name = fields.strikerName;
+      state.striker.shortName = this.buildShortName(fields.strikerName);
+      if (prevName !== fields.strikerName) {
+        state.striker.playerId = `p_${Date.now()}_s`;
+        const batCode = normalizeTeamCode(state.battingTeam.code || state.battingTeam.name || "");
+        state.striker.imageUrl = this.getCustomPlayerPhoto(fields.strikerName, batCode) || void 0;
+      }
     }
-    if (fields.strikerRuns !== void 0) state.striker.runs = fields.strikerRuns;
-    if (fields.strikerBalls !== void 0) state.striker.balls = fields.strikerBalls;
-    if (fields.bowlerName) {
+    if (fields.strikerImageUrl !== void 0) {
+      const img = fields.strikerImageUrl.trim();
+      const batCode = normalizeTeamCode(state.battingTeam.code || state.battingTeam.name || "");
+      const cleanName = normalizePlayerName(state.striker.name);
+      if (img) {
+        state.striker.imageUrl = img;
+        if (cleanName) {
+          this.customPlayerPhotos.set(cleanName, img);
+          if (batCode) this.customPlayerPhotos.set(`${batCode}:${cleanName}`, img);
+          await this.saveCustomPlayerPhotos();
+        }
+      }
+    }
+    if (fields.strikerRuns !== void 0) state.striker.runs = Math.max(0, Number(fields.strikerRuns));
+    if (fields.strikerBalls !== void 0) state.striker.balls = Math.max(0, Number(fields.strikerBalls));
+    if (fields.strikerFours !== void 0) state.striker.fours = Math.max(0, Number(fields.strikerFours));
+    if (fields.strikerSixes !== void 0) state.striker.sixes = Math.max(0, Number(fields.strikerSixes));
+    state.striker.strikeRate = state.striker.balls > 0 ? Number((state.striker.runs / state.striker.balls * 100).toFixed(1)) : 0;
+    if (fields.nonStrikerName !== void 0) {
+      const prevName = state.nonStriker.name;
+      state.nonStriker.name = fields.nonStrikerName;
+      state.nonStriker.shortName = this.buildShortName(fields.nonStrikerName);
+      if (prevName !== fields.nonStrikerName) {
+        state.nonStriker.playerId = `p_${Date.now()}_ns`;
+        const batCode = normalizeTeamCode(state.battingTeam.code || state.battingTeam.name || "");
+        state.nonStriker.imageUrl = this.getCustomPlayerPhoto(fields.nonStrikerName, batCode) || void 0;
+      }
+    }
+    if (fields.nonStrikerImageUrl !== void 0) {
+      const img = fields.nonStrikerImageUrl.trim();
+      const batCode = normalizeTeamCode(state.battingTeam.code || state.battingTeam.name || "");
+      const cleanName = normalizePlayerName(state.nonStriker.name);
+      if (img) {
+        state.nonStriker.imageUrl = img;
+        if (cleanName) {
+          this.customPlayerPhotos.set(cleanName, img);
+          if (batCode) this.customPlayerPhotos.set(`${batCode}:${cleanName}`, img);
+          await this.saveCustomPlayerPhotos();
+        }
+      }
+    }
+    if (fields.nonStrikerRuns !== void 0) state.nonStriker.runs = Math.max(0, Number(fields.nonStrikerRuns));
+    if (fields.nonStrikerBalls !== void 0) state.nonStriker.balls = Math.max(0, Number(fields.nonStrikerBalls));
+    if (fields.nonStrikerFours !== void 0) state.nonStriker.fours = Math.max(0, Number(fields.nonStrikerFours));
+    if (fields.nonStrikerSixes !== void 0) state.nonStriker.sixes = Math.max(0, Number(fields.nonStrikerSixes));
+    state.nonStriker.strikeRate = state.nonStriker.balls > 0 ? Number((state.nonStriker.runs / state.nonStriker.balls * 100).toFixed(1)) : 0;
+    if (fields.bowlerName !== void 0) {
+      const prevName = state.currentBowler.name;
       state.currentBowler.name = fields.bowlerName;
+      state.currentBowler.shortName = this.buildShortName(fields.bowlerName);
+      if (prevName !== fields.bowlerName) {
+        state.currentBowler.playerId = `p_${Date.now()}_b`;
+        const bowlCode = normalizeTeamCode(state.bowlingTeam.code || state.bowlingTeam.name || "");
+        state.currentBowler.imageUrl = this.getCustomPlayerPhoto(fields.bowlerName, bowlCode) || void 0;
+      }
     }
-    if (fields.bowlerOvers !== void 0) state.currentBowler.overs = fields.bowlerOvers;
-    if (fields.bowlerRuns !== void 0) state.currentBowler.runs = fields.bowlerRuns;
-    if (fields.bowlerWickets !== void 0) state.currentBowler.wickets = fields.bowlerWickets;
-    if (fields.target !== void 0) state.target = fields.target;
+    if (fields.bowlerImageUrl !== void 0) {
+      const img = fields.bowlerImageUrl.trim();
+      const bowlCode = normalizeTeamCode(state.bowlingTeam.code || state.bowlingTeam.name || "");
+      const cleanName = normalizePlayerName(state.currentBowler.name);
+      if (img) {
+        state.currentBowler.imageUrl = img;
+        if (cleanName) {
+          this.customPlayerPhotos.set(cleanName, img);
+          if (bowlCode) this.customPlayerPhotos.set(`${bowlCode}:${cleanName}`, img);
+          await this.saveCustomPlayerPhotos();
+        }
+      }
+    }
+    if (fields.bowlerOvers !== void 0) state.currentBowler.overs = Math.max(0, Number(fields.bowlerOvers));
+    if (fields.bowlerMaidens !== void 0) state.currentBowler.maidens = Math.max(0, Number(fields.bowlerMaidens));
+    if (fields.bowlerRuns !== void 0) state.currentBowler.runs = Math.max(0, Number(fields.bowlerRuns));
+    if (fields.bowlerWickets !== void 0) state.currentBowler.wickets = Math.max(0, Number(fields.bowlerWickets));
+    const totalBowlerOvers = state.currentBowler.overs || 0;
+    const totalBowlerBalls = Math.floor(totalBowlerOvers) * 6 + Math.round(totalBowlerOvers % 1 * 10);
+    state.currentBowler.economy = totalBowlerBalls > 0 ? Number((state.currentBowler.runs / totalBowlerBalls * 6).toFixed(2)) : 0;
+    if (!state.currentPartnership) {
+      state.currentPartnership = {
+        runs: state.striker.runs + state.nonStriker.runs,
+        balls: state.striker.balls + state.nonStriker.balls,
+        player1Runs: state.striker.runs,
+        player2Runs: state.nonStriker.runs
+      };
+    }
+    if (fields.partnershipRuns !== void 0) state.currentPartnership.runs = Math.max(0, Number(fields.partnershipRuns));
+    if (fields.partnershipBalls !== void 0) state.currentPartnership.balls = Math.max(0, Number(fields.partnershipBalls));
+    if (fields.partnershipPlayer1Runs !== void 0)
+      state.currentPartnership.player1Runs = Math.max(0, Number(fields.partnershipPlayer1Runs));
+    if (fields.partnershipPlayer2Runs !== void 0)
+      state.currentPartnership.player2Runs = Math.max(0, Number(fields.partnershipPlayer2Runs));
+    if (Array.isArray(fields.recentBalls)) {
+      state.recentBalls = fields.recentBalls;
+    } else if (Array.isArray(fields.currentOverDeliveries)) {
+      const overNum = state.battingTeam.score.overs;
+      const sName = state.striker.shortName || state.striker.name;
+      const bName = state.currentBowler.shortName || state.currentBowler.name;
+      const tokens = [...fields.currentOverDeliveries].reverse();
+      state.recentBalls = tokens.map(
+        (tok, idx) => this.formatDeliveryChipToBallEvent(tok, tokens.length - 1 - idx, overNum, sName, bName)
+      );
+    }
+    if (fields.target !== void 0) {
+      const tVal = Number(fields.target);
+      state.target = tVal > 0 ? tVal : void 0;
+      if (tVal > 0) {
+        const totalMatchOvers = state.matchType === "T10" ? 10 : state.matchType === "T20" ? 20 : state.matchType === "ODI" ? 50 : 90;
+        const totalMatchBalls = (state.dlsDetails?.applied ? state.dlsDetails.revisedOvers : totalMatchOvers) * 6;
+        const currentBalls = state.battingTeam.score.overs * 6 + state.battingTeam.score.balls;
+        state.remainingBalls = Math.max(0, totalMatchBalls - currentBalls);
+        state.requiredRuns = Math.max(0, tVal - state.battingTeam.score.runs);
+        state.requiredRunRate = state.remainingBalls > 0 ? Number((state.requiredRuns / state.remainingBalls * 6).toFixed(2)) : 0;
+      } else {
+        delete state.requiredRuns;
+        delete state.remainingBalls;
+        delete state.requiredRunRate;
+      }
+    }
     if (fields.dlsDetails !== void 0) {
       if (fields.dlsDetails === null) {
         delete state.dlsDetails;
@@ -2737,13 +3543,14 @@ var CrexService = class {
         }
       }
     }
-    if (fields.statusText) {
+    if (fields.statusText !== void 0) {
       state.statusText = fields.statusText;
     } else if (fields.dlsDetails && fields.dlsDetails.applied) {
       const neededRuns = state.requiredRuns ?? state.target ?? fields.dlsDetails.revisedTarget;
       const neededBalls = state.remainingBalls ?? fields.dlsDetails.revisedOvers * 6;
       state.statusText = `${state.battingTeam.name} need ${neededRuns} runs in ${neededBalls} balls (DLS Method: ${fields.dlsDetails.revisedTarget} in ${fields.dlsDetails.revisedOvers} ov)`;
     }
+    this.enrichPlayerImages(state);
     state.lastUpdated = Date.now();
     this.currentData.config.lastSyncedAt = Date.now();
     await this.saveToDisk();
@@ -3055,7 +3862,8 @@ var CrexService = class {
       const nextNum = bat.score.wickets + 2;
       const nextName = candidateProfile ? candidateProfile.name : `${bat.shortName || bat.name} Batter #${nextNum}`;
       const nextShort = candidateProfile ? candidateProfile.shortName : `${bat.shortName || bat.name} #${nextNum}`;
-      const nextPhoto = candidateProfile?.imageUrl || `/api/player/photo?name=${encodeURIComponent(nextName)}&team=${encodeURIComponent(batTeamCode)}`;
+      const customNextPhoto = this.getCustomPlayerPhoto(nextName, batTeamCode);
+      const nextPhoto = customNextPhoto || candidateProfile?.imageUrl || `/api/player/photo?name=${encodeURIComponent(nextName)}&team=${encodeURIComponent(batTeamCode)}`;
       const nextJersey = candidateProfile?.jerseyNumber || nextNum;
       state.striker = {
         playerId: candidateProfile?.id || `p_${Date.now()}_${nextNum}`,
@@ -3222,7 +4030,7 @@ var CrexService = class {
   /**
    * Scrapes CREX HTML, parses live match titles, batsmen, bowlers, DLS method and status
    */
-  async scrapeCrexMatch(url) {
+  async scrapeCrexMatch(url, strictLiveOnly = false) {
     const cleanUrl = url.trim();
     const candidateUrls = [];
     if (cleanUrl.startsWith("http")) {
@@ -3300,7 +4108,7 @@ var CrexService = class {
           const ogTitle = $('meta[property="og:title"]').attr("content") || $("title").text() || "";
           const ogDesc = $('meta[property="og:description"]').attr("content") || "";
           if (ogTitle.length > 5 && !ogTitle.includes("404")) {
-            const parsedState = this.parseMetaTagsToMatchState(ogTitle, ogDesc, targetUrl, $);
+            const parsedState = this.parseMetaTagsToMatchState(ogTitle, ogDesc, targetUrl, $, strictLiveOnly);
             if (parsedState) {
               this.enrichPlayerImages(parsedState);
               return parsedState;
@@ -3310,6 +4118,9 @@ var CrexService = class {
       } catch (fetchErr) {
         console.warn(`Direct fetch to CREX candidate [${targetUrl}] encountered network error:`, fetchErr);
       }
+    }
+    if (strictLiveOnly) {
+      return null;
     }
     return this.buildVerifiedFallbackMatch(cleanUrl);
   }
@@ -3344,7 +4155,7 @@ var CrexService = class {
     }
     return state;
   }
-  parseMetaTagsToMatchState(ogTitle, ogDesc, url, $) {
+  parseMetaTagsToMatchState(ogTitle, ogDesc, url, $, strictLiveOnly = false) {
     const cleanTitle = ogTitle.trim();
     const cleanDesc = ogDesc.trim();
     const liveMatchRegex = /^([A-Za-z0-9\-\s]+?)\s+(\d+)[-\/](\d+)\s*\(+([\d\.]+)\)+\s*(?:\(([^,]+?)\s+(\d+)\((\d+)\),\s*([^,]+?)\s+(\d+)\((\d+)\)\))?\s*vs\s*([A-Za-z0-9\-\s]+?)(?:\s+(\d+)[-\/](\d+)\s*(?:\(+([\d\.]+)\)+)?)?(?:\s+(\d+[a-z]+-[A-Za-z0-9]+|\d+[a-z]+-Match|Final|Semi Final|Match))?\s*\|\s*([^|\-]+)(?:-\s*CREX)?/i;
@@ -3606,6 +4417,9 @@ var CrexService = class {
       return state;
     }
     const resultMatch = cleanTitle.match(/^([A-Za-z0-9\-\s]+? won by \d+ (?:wickets|runs)[^,]*)/i);
+    if (strictLiveOnly && !resultMatch) {
+      return null;
+    }
     const hasDls = cleanTitle.toUpperCase().includes("DLS") || cleanDesc.toUpperCase().includes("DLS");
     const parsedFallback = this.parseTeamsAndDetailsFromInput(cleanTitle + " " + url);
     const fallbackState = this.buildGenericMatchFromTeams(
@@ -4728,6 +5542,30 @@ function getGenericTeamCrestSvg(code) {
 async function handleTeamFlag(req, res) {
   const rawParam = (req.params.teamCode || "").trim();
   const upper = rawParam.toUpperCase();
+  const customFlag = crexService.getCustomTeamFlag(rawParam);
+  if (customFlag) {
+    if (customFlag.startsWith("/api/player/uploaded/")) {
+      return res.redirect(302, customFlag);
+    }
+    if (customFlag.startsWith("http://") || customFlag.startsWith("https://")) {
+      try {
+        const customRes = await fetch(customFlag, {
+          headers: { "User-Agent": "LiveCricketHD/2.0 (broadcast@livecricket.app)" },
+          signal: AbortSignal.timeout(4500)
+        });
+        if (customRes.ok) {
+          const contentType = customRes.headers.get("content-type") || "image/png";
+          const buffer = Buffer.from(await customRes.arrayBuffer());
+          if (buffer.length > 100) {
+            res.setHeader("Content-Type", contentType);
+            res.setHeader("Cache-Control", "no-cache");
+            return res.send(buffer);
+          }
+        }
+      } catch {
+      }
+    }
+  }
   if (upper === "WI" || upper === "WEST INDIES" || upper.includes("WEST INDIES")) {
     res.setHeader("Content-Type", "image/svg+xml");
     res.setHeader("Cache-Control", "public, max-age=86400");
@@ -4825,42 +5663,25 @@ function getInitials(name) {
   }
   return cleaned.slice(0, 2).toUpperCase() || "CR";
 }
-function generateCricketAvatarSvg(name, team, jersey = 10) {
+function generateCricketAvatarSvg(name, team, _jersey = 10) {
   const upperTeam = (team || "CRX").toUpperCase();
-  const colors = TEAM_COLORS[upperTeam] || { primary: "#1E293B", secondary: "#3B82F6" };
+  const colors = TEAM_COLORS[upperTeam] || { primary: "#0f172a", secondary: "#38bdf8" };
   const initials = getInitials(name);
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
     <defs>
-      <linearGradient id="p_bg_${initials}" x1="0%" y1="0%" x2="100%" y2="100%">
+      <radialGradient id="p_bg_${initials}" cx="35%" cy="25%" r="75%">
         <stop offset="0%" stop-color="${colors.primary}"/>
-        <stop offset="100%" stop-color="#0b1120"/>
-      </linearGradient>
-      <linearGradient id="p_accent_${initials}" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color="${colors.secondary}"/>
-        <stop offset="100%" stop-color="${colors.primary}"/>
+        <stop offset="65%" stop-color="#0a1226"/>
+        <stop offset="100%" stop-color="#030712"/>
+      </radialGradient>
+      <linearGradient id="p_ring_${initials}" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="${colors.secondary}" stop-opacity="0.85"/>
+        <stop offset="100%" stop-color="${colors.primary}" stop-opacity="0.4"/>
       </linearGradient>
     </defs>
-    <!-- Background Circle -->
-    <rect width="200" height="200" rx="100" fill="url(#p_bg_${initials})"/>
-    <circle cx="100" cy="100" r="96" stroke="#ffffff" stroke-width="2" stroke-opacity="0.2" fill="none"/>
-    
-    <!-- Player Head Silhouette -->
-    <circle cx="100" cy="74" r="30" fill="#E2E8F0"/>
-    
-    <!-- Cricket Cap Visor -->
-    <path d="M74 70 Q100 52 126 70 L124 76 Q100 62 76 76 Z" fill="url(#p_accent_${initials})"/>
-
-    <!-- Player Jersey Shoulders -->
-    <path d="M46 172 C46 132 72 118 100 118 C128 118 154 132 154 172 Z" fill="url(#p_accent_${initials})"/>
-    <polygon points="100,124 88,138 112,138" fill="#FFFFFF"/>
-    
-    <!-- Initials Crest Badge -->
-    <circle cx="100" cy="100" r="22" fill="#0F172A" stroke="${colors.secondary}" stroke-width="2"/>
-    <text x="100" y="107" text-anchor="middle" fill="#FFFFFF" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="15" letter-spacing="1">${initials}</text>
-    
-    <!-- Team Code Bottom Badge -->
-    <rect x="55" y="166" width="90" height="22" rx="11" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
-    <text x="100" y="181" text-anchor="middle" fill="#93C5FD" font-family="system-ui, sans-serif" font-weight="800" font-size="10" letter-spacing="1">${upperTeam} #${jersey}</text>
+    <circle cx="100" cy="100" r="98" fill="url(#p_bg_${initials})"/>
+    <circle cx="100" cy="100" r="92" stroke="url(#p_ring_${initials})" stroke-width="3" fill="none"/>
+    <text x="100" y="118" text-anchor="middle" fill="#F8FAFC" font-family="'Orbitron', 'Rajdhani', system-ui, -apple-system, sans-serif" font-weight="800" font-size="64" letter-spacing="3">${initials}</text>
   </svg>`;
 }
 async function searchWikidataPhoto(name, team) {
@@ -4934,6 +5755,32 @@ async function handlePlayerPhoto(req, res) {
   const cacheKey = `p_${cleanName.replace(/[^a-z0-9]/g, "_")}_${rawTeam.toLowerCase()}`;
   const diskPath = path4.join(DISK_CACHE_DIR, `${cacheKey}.bin`);
   const metaPath = path4.join(DISK_CACHE_DIR, `${cacheKey}.json`);
+  if (cleanName) {
+    const customPhoto = crexService.getCustomPlayerPhoto(cleanName, rawTeam);
+    if (customPhoto) {
+      if (customPhoto.startsWith("/api/player/uploaded/")) {
+        return res.redirect(302, customPhoto);
+      }
+      if (customPhoto.startsWith("http://") || customPhoto.startsWith("https://")) {
+        try {
+          const customRes = await fetch(customPhoto, {
+            headers: { "User-Agent": "LiveCricketHD/2.0 (broadcast@livecricket.app)" },
+            signal: AbortSignal.timeout(4500)
+          });
+          if (customRes.ok) {
+            const contentType = customRes.headers.get("content-type") || "image/jpeg";
+            const buffer2 = Buffer.from(await customRes.arrayBuffer());
+            if (buffer2.length > 200) {
+              res.setHeader("Content-Type", contentType);
+              res.setHeader("Cache-Control", "no-cache");
+              return res.send(buffer2);
+            }
+          }
+        } catch {
+        }
+      }
+    }
+  }
   if (photoCache.has(cacheKey)) {
     const cached = photoCache.get(cacheKey);
     res.setHeader("Content-Type", cached.contentType);
@@ -6125,6 +6972,2160 @@ async function handlePlayerStats(req, res) {
   }
 }
 
+// server/monetization-service.ts
+import fs5 from "fs/promises";
+import path5 from "path";
+var DATA_DIR4 = path5.resolve(process.cwd(), "data");
+var MONETIZATION_FILE = path5.resolve(DATA_DIR4, "monetization.json");
+var DEFAULT_CONFIG = {
+  adsEnabled: false,
+  adsensePublisherId: "",
+  adsenseAutoAds: true,
+  adsenseTestMode: false,
+  adsenseHidePlaceholders: false,
+  adsTxtCustomLines: "",
+  slots: {
+    topBanner: {
+      enabled: true,
+      slotId: "",
+      adFormat: "auto",
+      adSource: "auto",
+      imageUrl: "",
+      linkUrl: "",
+      title: ""
+    },
+    inContent: {
+      enabled: true,
+      slotId: "",
+      adFormat: "auto",
+      adSource: "auto",
+      imageUrl: "",
+      linkUrl: "",
+      title: ""
+    },
+    footerBanner: {
+      enabled: true,
+      slotId: "",
+      adFormat: "auto",
+      adSource: "auto",
+      imageUrl: "",
+      linkUrl: "",
+      title: ""
+    },
+    mobileBanner: {
+      enabled: true,
+      slotId: "",
+      adFormat: "horizontal",
+      adSource: "auto",
+      imageUrl: "",
+      linkUrl: "",
+      title: ""
+    }
+  },
+  sponsor: {
+    enabled: false,
+    name: "Official Broadcast Partner",
+    tagline: "Sponsor your brand across every live delivery",
+    logoUrl: "",
+    imageUrl: "",
+    linkUrl: ""
+  },
+  siteName: "Live Cricket HD",
+  contactEmail: "contact@livecrickethd.com",
+  broadcastSettings: {
+    animationsEnabled: true,
+    newsMarqueeEnabled: true,
+    breakScreen: {
+      active: false,
+      type: "drinks",
+      subtitle: "",
+      startedAt: void 0
+    },
+    winProbabilityEnabled: true,
+    winProbabilityOverride: {
+      enabled: false,
+      battingTeamPct: 50
+    },
+    obsPanels: {
+      targetPanel: true,
+      winProbabilityBar: true,
+      runRateGraph: true
+    },
+    appDownload: {
+      enabled: true,
+      apkUrl: "",
+      version: "1.0.0"
+    },
+    sixProCricket: {
+      enabled: true,
+      apkUrl: "",
+      sizeLabel: "12 MB"
+    },
+    nextMatch: {
+      matchName: "",
+      matchTime: ""
+    },
+    announcement: {
+      enabled: false,
+      text: "",
+      linkUrl: ""
+    },
+    mobileApp: {
+      adsEnabled: true,
+      sponsorEnabled: true,
+      newsTickerEnabled: true,
+      pollEnabled: true,
+      scorecardEnabled: true,
+      newsPageEnabled: true,
+      blogPageEnabled: true,
+      brandBadge: ""
+    },
+    holdScreen: {
+      active: false,
+      reason: "Break",
+      obsEnabled: false,
+      videoEnabled: false,
+      videoUrls: [],
+      videoLoop: true,
+      sponsorEnabled: false,
+      sponsorMode: "with_content",
+      sponsorImageUrl: "",
+      sponsorLinkUrl: ""
+    },
+    matchTimer: {
+      active: false,
+      startedAt: 0,
+      accumulatedMs: 0
+    },
+    tvScreen: {
+      enabled: false,
+      obsEnabled: false,
+      fullScreenTakeover: false,
+      loop: true,
+      batBallBetweenAds: false,
+      batBallGapSec: 6,
+      playNowItemId: "",
+      playNowNonce: 0,
+      playbackStopped: false,
+      sponsorName: "",
+      sponsorLink: "",
+      playlist: []
+    },
+    soundSettings: {
+      enabled: true,
+      obsEnabled: true,
+      effectsVolume: 80,
+      crowdVolume: 28,
+      voiceRate: 1.05,
+      voiceVolume: 90,
+      customSounds: {
+        fourUrl: "",
+        sixUrl: "",
+        wicketUrl: "",
+        crowdUrl: ""
+      }
+    }
+  },
+  updatedAt: 0
+};
+var VALID_BREAK_TYPES = /* @__PURE__ */ new Set(["drinks", "rain", "innings", "starting_soon"]);
+var VALID_HOLD_REASONS = /* @__PURE__ */ new Set([
+  "Break",
+  "Rain",
+  "Drinks",
+  "Innings Break",
+  "Match Starting Soon",
+  "Technical Issue"
+]);
+var MonetizationService = class {
+  constructor() {
+    this.config = structuredClone(DEFAULT_CONFIG);
+    this.listeners = /* @__PURE__ */ new Set();
+    this.loadFromDisk();
+  }
+  async findLatestUploadedApk() {
+    try {
+      const apkDir = path5.join(DATA_DIR4, "apk");
+      const entries = await fs5.readdir(apkDir, { withFileTypes: true });
+      const apkCandidates = [];
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".apk")) continue;
+        const fullPath = path5.join(apkDir, entry.name);
+        try {
+          const stat = await fs5.stat(fullPath);
+          if (stat.isFile() && stat.size > 0) {
+            apkCandidates.push({
+              filename: entry.name,
+              size: stat.size,
+              mtimeMs: stat.mtimeMs
+            });
+          }
+        } catch {
+        }
+      }
+      if (apkCandidates.length === 0) return null;
+      apkCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      const latest = apkCandidates[0];
+      const sizeMb = `${Math.max(1, Math.round(latest.size / (1024 * 1024)))} MB`;
+      return {
+        filename: latest.filename,
+        url: `/api/app/download/${latest.filename}`,
+        sizeLabel: sizeMb
+      };
+    } catch {
+      return null;
+    }
+  }
+  async loadFromDisk() {
+    try {
+      await fs5.mkdir(DATA_DIR4, { recursive: true });
+      const raw = await fs5.readFile(MONETIZATION_FILE, "utf-8");
+      const parsed = JSON.parse(raw);
+      this.config = this.mergeWithDefaults(parsed);
+      if (!parsed?.broadcastSettings) {
+        const recoveredApk = await this.findLatestUploadedApk();
+        if (recoveredApk && this.config.broadcastSettings) {
+          this.config.broadcastSettings.appDownload = {
+            enabled: true,
+            apkUrl: recoveredApk.url,
+            version: this.config.broadcastSettings.appDownload?.version || "1.0.0"
+          };
+          this.config.broadcastSettings.sixProCricket = {
+            enabled: true,
+            apkUrl: recoveredApk.url,
+            sizeLabel: recoveredApk.sizeLabel
+          };
+          this.config.updatedAt = Date.now();
+          await this.saveToDisk();
+          console.info("[MONETIZATION] Recovered uploaded APK into broadcastSettings:", recoveredApk.url);
+        }
+      }
+    } catch {
+      this.config = structuredClone(DEFAULT_CONFIG);
+      const recoveredApk = await this.findLatestUploadedApk();
+      if (recoveredApk && this.config.broadcastSettings) {
+        this.config.broadcastSettings.appDownload = {
+          enabled: true,
+          apkUrl: recoveredApk.url,
+          version: "1.0.0"
+        };
+        this.config.broadcastSettings.sixProCricket = {
+          enabled: true,
+          apkUrl: recoveredApk.url,
+          sizeLabel: recoveredApk.sizeLabel
+        };
+        this.config.updatedAt = Date.now();
+      }
+      await this.saveToDisk();
+    }
+  }
+  mergeWithDefaults(input) {
+    if (!input || typeof input !== "object") {
+      return structuredClone(DEFAULT_CONFIG);
+    }
+    const rawBreakType = input.broadcastSettings?.breakScreen?.type;
+    const safeBreakType = rawBreakType && VALID_BREAK_TYPES.has(rawBreakType) ? rawBreakType : "drinks";
+    const sanitizeSlotFormat = (val, fallback = "auto") => val === "auto" || val === "horizontal" || val === "rectangle" || val === "vertical" ? val : fallback;
+    const sanitizeSlotSource = (val) => val === "auto" || val === "adsense" || val === "custom" ? val : "auto";
+    return {
+      adsEnabled: typeof input.adsEnabled === "boolean" ? input.adsEnabled : DEFAULT_CONFIG.adsEnabled,
+      adsensePublisherId: typeof input.adsensePublisherId === "string" ? input.adsensePublisherId.trim().slice(0, 120) : "",
+      adsenseAutoAds: typeof input.adsenseAutoAds === "boolean" ? input.adsenseAutoAds : true,
+      adsenseTestMode: typeof input.adsenseTestMode === "boolean" ? input.adsenseTestMode : false,
+      adsenseHidePlaceholders: typeof input.adsenseHidePlaceholders === "boolean" ? input.adsenseHidePlaceholders : false,
+      adsTxtCustomLines: typeof input.adsTxtCustomLines === "string" ? input.adsTxtCustomLines.trim().slice(0, 2e3) : "",
+      slots: {
+        topBanner: {
+          enabled: typeof input.slots?.topBanner?.enabled === "boolean" ? input.slots.topBanner.enabled : true,
+          slotId: typeof input.slots?.topBanner?.slotId === "string" ? input.slots.topBanner.slotId.trim().slice(0, 120) : "",
+          adFormat: sanitizeSlotFormat(input.slots?.topBanner?.adFormat, "auto"),
+          adSource: sanitizeSlotSource(input.slots?.topBanner?.adSource),
+          imageUrl: typeof input.slots?.topBanner?.imageUrl === "string" ? this.sanitizeUrl(input.slots.topBanner.imageUrl).slice(0, 2e3) : "",
+          linkUrl: typeof input.slots?.topBanner?.linkUrl === "string" ? this.sanitizeUrl(input.slots.topBanner.linkUrl).slice(0, 2e3) : "",
+          title: typeof input.slots?.topBanner?.title === "string" ? input.slots.topBanner.title.trim().slice(0, 120) : ""
+        },
+        inContent: {
+          enabled: typeof input.slots?.inContent?.enabled === "boolean" ? input.slots.inContent.enabled : true,
+          slotId: typeof input.slots?.inContent?.slotId === "string" ? input.slots.inContent.slotId.trim().slice(0, 120) : "",
+          adFormat: sanitizeSlotFormat(input.slots?.inContent?.adFormat, "auto"),
+          adSource: sanitizeSlotSource(input.slots?.inContent?.adSource),
+          imageUrl: typeof input.slots?.inContent?.imageUrl === "string" ? this.sanitizeUrl(input.slots.inContent.imageUrl).slice(0, 2e3) : "",
+          linkUrl: typeof input.slots?.inContent?.linkUrl === "string" ? this.sanitizeUrl(input.slots.inContent.linkUrl).slice(0, 2e3) : "",
+          title: typeof input.slots?.inContent?.title === "string" ? input.slots.inContent.title.trim().slice(0, 120) : ""
+        },
+        footerBanner: {
+          enabled: typeof input.slots?.footerBanner?.enabled === "boolean" ? input.slots.footerBanner.enabled : true,
+          slotId: typeof input.slots?.footerBanner?.slotId === "string" ? input.slots.footerBanner.slotId.trim().slice(0, 120) : "",
+          adFormat: sanitizeSlotFormat(input.slots?.footerBanner?.adFormat, "auto"),
+          adSource: sanitizeSlotSource(input.slots?.footerBanner?.adSource),
+          imageUrl: typeof input.slots?.footerBanner?.imageUrl === "string" ? this.sanitizeUrl(input.slots.footerBanner.imageUrl).slice(0, 2e3) : "",
+          linkUrl: typeof input.slots?.footerBanner?.linkUrl === "string" ? this.sanitizeUrl(input.slots.footerBanner.linkUrl).slice(0, 2e3) : "",
+          title: typeof input.slots?.footerBanner?.title === "string" ? input.slots.footerBanner.title.trim().slice(0, 120) : ""
+        },
+        mobileBanner: {
+          enabled: typeof input.slots?.mobileBanner?.enabled === "boolean" ? input.slots.mobileBanner.enabled : true,
+          slotId: typeof input.slots?.mobileBanner?.slotId === "string" ? input.slots.mobileBanner.slotId.trim().slice(0, 120) : "",
+          adFormat: sanitizeSlotFormat(input.slots?.mobileBanner?.adFormat, "horizontal"),
+          adSource: sanitizeSlotSource(input.slots?.mobileBanner?.adSource),
+          imageUrl: typeof input.slots?.mobileBanner?.imageUrl === "string" ? this.sanitizeUrl(input.slots.mobileBanner.imageUrl).slice(0, 2e3) : "",
+          linkUrl: typeof input.slots?.mobileBanner?.linkUrl === "string" ? this.sanitizeUrl(input.slots.mobileBanner.linkUrl).slice(0, 2e3) : "",
+          title: typeof input.slots?.mobileBanner?.title === "string" ? input.slots.mobileBanner.title.trim().slice(0, 120) : ""
+        }
+      },
+      sponsor: {
+        enabled: typeof input.sponsor?.enabled === "boolean" ? input.sponsor.enabled : DEFAULT_CONFIG.sponsor.enabled,
+        name: typeof input.sponsor?.name === "string" ? input.sponsor.name.trim() : DEFAULT_CONFIG.sponsor.name,
+        tagline: typeof input.sponsor?.tagline === "string" ? input.sponsor.tagline.trim() : DEFAULT_CONFIG.sponsor.tagline,
+        logoUrl: typeof input.sponsor?.logoUrl === "string" ? this.sanitizeUrl(input.sponsor.logoUrl) : "",
+        imageUrl: typeof input.sponsor?.imageUrl === "string" ? this.sanitizeUrl(input.sponsor.imageUrl) : "",
+        linkUrl: typeof input.sponsor?.linkUrl === "string" ? this.sanitizeUrl(input.sponsor.linkUrl) : ""
+      },
+      siteName: typeof input.siteName === "string" && input.siteName.trim() ? input.siteName.trim() : DEFAULT_CONFIG.siteName,
+      contactEmail: typeof input.contactEmail === "string" && input.contactEmail.trim() ? input.contactEmail.trim() : DEFAULT_CONFIG.contactEmail,
+      broadcastSettings: {
+        animationsEnabled: typeof input.broadcastSettings?.animationsEnabled === "boolean" ? input.broadcastSettings.animationsEnabled : true,
+        newsMarqueeEnabled: typeof input.broadcastSettings?.newsMarqueeEnabled === "boolean" ? input.broadcastSettings.newsMarqueeEnabled : true,
+        breakScreen: {
+          active: typeof input.broadcastSettings?.breakScreen?.active === "boolean" ? input.broadcastSettings.breakScreen.active : false,
+          type: safeBreakType,
+          subtitle: typeof input.broadcastSettings?.breakScreen?.subtitle === "string" ? input.broadcastSettings.breakScreen.subtitle.trim().slice(0, 140) : "",
+          startedAt: typeof input.broadcastSettings?.breakScreen?.startedAt === "number" ? input.broadcastSettings.breakScreen.startedAt : void 0
+        },
+        winProbabilityEnabled: typeof input.broadcastSettings?.winProbabilityEnabled === "boolean" ? input.broadcastSettings.winProbabilityEnabled : true,
+        winProbabilityOverride: {
+          enabled: typeof input.broadcastSettings?.winProbabilityOverride?.enabled === "boolean" ? input.broadcastSettings.winProbabilityOverride.enabled : false,
+          battingTeamPct: Number.isFinite(Number(input.broadcastSettings?.winProbabilityOverride?.battingTeamPct)) ? Math.max(0, Math.min(100, Math.round(Number(input.broadcastSettings?.winProbabilityOverride?.battingTeamPct)))) : 50
+        },
+        obsPanels: {
+          targetPanel: typeof input.broadcastSettings?.obsPanels?.targetPanel === "boolean" ? input.broadcastSettings.obsPanels.targetPanel : true,
+          winProbabilityBar: typeof input.broadcastSettings?.obsPanels?.winProbabilityBar === "boolean" ? input.broadcastSettings.obsPanels.winProbabilityBar : true,
+          runRateGraph: typeof input.broadcastSettings?.obsPanels?.runRateGraph === "boolean" ? input.broadcastSettings.obsPanels.runRateGraph : true
+        },
+        appDownload: {
+          enabled: typeof input.broadcastSettings?.appDownload?.enabled === "boolean" ? input.broadcastSettings.appDownload.enabled : true,
+          apkUrl: typeof input.broadcastSettings?.appDownload?.apkUrl === "string" ? this.sanitizeUrl(input.broadcastSettings.appDownload.apkUrl).slice(0, 2e3) : "",
+          version: typeof input.broadcastSettings?.appDownload?.version === "string" && input.broadcastSettings.appDownload.version.trim() ? input.broadcastSettings.appDownload.version.trim().slice(0, 40) : "1.0.0"
+        },
+        sixProCricket: {
+          enabled: typeof input.broadcastSettings?.sixProCricket?.enabled === "boolean" ? input.broadcastSettings.sixProCricket.enabled : true,
+          apkUrl: typeof input.broadcastSettings?.sixProCricket?.apkUrl === "string" ? this.sanitizeUrl(input.broadcastSettings.sixProCricket.apkUrl).slice(0, 2e3) : "",
+          sizeLabel: typeof input.broadcastSettings?.sixProCricket?.sizeLabel === "string" && input.broadcastSettings.sixProCricket.sizeLabel.trim() ? input.broadcastSettings.sixProCricket.sizeLabel.trim().slice(0, 40) : "12 MB"
+        },
+        nextMatch: {
+          matchName: typeof input.broadcastSettings?.nextMatch?.matchName === "string" ? input.broadcastSettings.nextMatch.matchName.trim().slice(0, 100) : "",
+          matchTime: typeof input.broadcastSettings?.nextMatch?.matchTime === "string" ? input.broadcastSettings.nextMatch.matchTime.trim().slice(0, 80) : ""
+        },
+        announcement: {
+          enabled: typeof input.broadcastSettings?.announcement?.enabled === "boolean" ? input.broadcastSettings.announcement.enabled : false,
+          text: typeof input.broadcastSettings?.announcement?.text === "string" ? input.broadcastSettings.announcement.text.trim().slice(0, 240) : "",
+          linkUrl: typeof input.broadcastSettings?.announcement?.linkUrl === "string" ? this.sanitizeUrl(input.broadcastSettings.announcement.linkUrl).slice(0, 2e3) : ""
+        },
+        mobileApp: {
+          adsEnabled: typeof input.broadcastSettings?.mobileApp?.adsEnabled === "boolean" ? input.broadcastSettings.mobileApp.adsEnabled : true,
+          sponsorEnabled: typeof input.broadcastSettings?.mobileApp?.sponsorEnabled === "boolean" ? input.broadcastSettings.mobileApp.sponsorEnabled : true,
+          newsTickerEnabled: typeof input.broadcastSettings?.mobileApp?.newsTickerEnabled === "boolean" ? input.broadcastSettings.mobileApp.newsTickerEnabled : true,
+          pollEnabled: typeof input.broadcastSettings?.mobileApp?.pollEnabled === "boolean" ? input.broadcastSettings.mobileApp.pollEnabled : true,
+          scorecardEnabled: typeof input.broadcastSettings?.mobileApp?.scorecardEnabled === "boolean" ? input.broadcastSettings.mobileApp.scorecardEnabled : true,
+          newsPageEnabled: typeof input.broadcastSettings?.mobileApp?.newsPageEnabled === "boolean" ? input.broadcastSettings.mobileApp.newsPageEnabled : true,
+          blogPageEnabled: typeof input.broadcastSettings?.mobileApp?.blogPageEnabled === "boolean" ? input.broadcastSettings.mobileApp.blogPageEnabled : true,
+          brandBadge: typeof input.broadcastSettings?.mobileApp?.brandBadge === "string" ? input.broadcastSettings.mobileApp.brandBadge.trim().slice(0, 60) : ""
+        },
+        holdScreen: {
+          active: typeof input.broadcastSettings?.holdScreen?.active === "boolean" ? input.broadcastSettings.holdScreen.active : false,
+          reason: typeof input.broadcastSettings?.holdScreen?.reason === "string" && VALID_HOLD_REASONS.has(input.broadcastSettings.holdScreen.reason) ? input.broadcastSettings.holdScreen.reason : "Break",
+          obsEnabled: typeof input.broadcastSettings?.holdScreen?.obsEnabled === "boolean" ? input.broadcastSettings.holdScreen.obsEnabled : false,
+          videoEnabled: typeof input.broadcastSettings?.holdScreen?.videoEnabled === "boolean" ? input.broadcastSettings.holdScreen.videoEnabled : false,
+          videoUrls: Array.isArray(input.broadcastSettings?.holdScreen?.videoUrls) ? input.broadcastSettings.holdScreen.videoUrls.filter((u) => typeof u === "string" && u.trim().length > 0).map((u) => u.trim().slice(0, 2e3)).slice(0, 20) : [],
+          videoLoop: typeof input.broadcastSettings?.holdScreen?.videoLoop === "boolean" ? input.broadcastSettings.holdScreen.videoLoop : true,
+          sponsorEnabled: typeof input.broadcastSettings?.holdScreen?.sponsorEnabled === "boolean" ? input.broadcastSettings.holdScreen.sponsorEnabled : false,
+          sponsorMode: input.broadcastSettings?.holdScreen?.sponsorMode === "replace_video" ? "replace_video" : "with_content",
+          sponsorImageUrl: typeof input.broadcastSettings?.holdScreen?.sponsorImageUrl === "string" ? this.sanitizeUrl(input.broadcastSettings.holdScreen.sponsorImageUrl).slice(0, 2e3) : "",
+          sponsorLinkUrl: typeof input.broadcastSettings?.holdScreen?.sponsorLinkUrl === "string" ? this.sanitizeUrl(input.broadcastSettings.holdScreen.sponsorLinkUrl).slice(0, 2e3) : ""
+        },
+        matchTimer: {
+          active: typeof input.broadcastSettings?.matchTimer?.active === "boolean" ? input.broadcastSettings.matchTimer.active : false,
+          startedAt: Number.isFinite(Number(input.broadcastSettings?.matchTimer?.startedAt)) && Number(input.broadcastSettings?.matchTimer?.startedAt) >= 0 ? Math.floor(Number(input.broadcastSettings?.matchTimer?.startedAt)) : 0,
+          accumulatedMs: Number.isFinite(Number(input.broadcastSettings?.matchTimer?.accumulatedMs)) && Number(input.broadcastSettings?.matchTimer?.accumulatedMs) >= 0 ? Math.floor(Number(input.broadcastSettings?.matchTimer?.accumulatedMs)) : 0
+        },
+        tvScreen: {
+          enabled: typeof input.broadcastSettings?.tvScreen?.enabled === "boolean" ? input.broadcastSettings.tvScreen.enabled : false,
+          obsEnabled: typeof input.broadcastSettings?.tvScreen?.obsEnabled === "boolean" ? input.broadcastSettings.tvScreen.obsEnabled : false,
+          fullScreenTakeover: typeof input.broadcastSettings?.tvScreen?.fullScreenTakeover === "boolean" ? input.broadcastSettings.tvScreen.fullScreenTakeover : false,
+          loop: typeof input.broadcastSettings?.tvScreen?.loop === "boolean" ? input.broadcastSettings.tvScreen.loop : true,
+          batBallBetweenAds: typeof input.broadcastSettings?.tvScreen?.batBallBetweenAds === "boolean" ? input.broadcastSettings.tvScreen.batBallBetweenAds : false,
+          batBallGapSec: Number.isFinite(Number(input.broadcastSettings?.tvScreen?.batBallGapSec)) ? Math.max(2, Math.min(60, Math.round(Number(input.broadcastSettings?.tvScreen?.batBallGapSec)))) : 6,
+          playNowItemId: typeof input.broadcastSettings?.tvScreen?.playNowItemId === "string" ? input.broadcastSettings.tvScreen.playNowItemId.trim().slice(0, 128) : "",
+          playNowNonce: Number.isFinite(Number(input.broadcastSettings?.tvScreen?.playNowNonce)) && Number(input.broadcastSettings?.tvScreen?.playNowNonce) >= 0 ? Math.floor(Number(input.broadcastSettings?.tvScreen?.playNowNonce)) : 0,
+          playbackStopped: typeof input.broadcastSettings?.tvScreen?.playbackStopped === "boolean" ? input.broadcastSettings.tvScreen.playbackStopped : false,
+          sponsorName: typeof input.broadcastSettings?.tvScreen?.sponsorName === "string" ? input.broadcastSettings.tvScreen.sponsorName.trim().slice(0, 120) : "",
+          sponsorLink: typeof input.broadcastSettings?.tvScreen?.sponsorLink === "string" ? this.sanitizeUrl(input.broadcastSettings.tvScreen.sponsorLink).slice(0, 2e3) : "",
+          playlist: Array.isArray(input.broadcastSettings?.tvScreen?.playlist) ? input.broadcastSettings.tvScreen.playlist.filter(
+            (item) => Boolean(item && typeof item === "object" && typeof item.url === "string" && item.url.trim().length > 0)
+          ).slice(0, 20).map((item, idx) => ({
+            id: typeof item.id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(item.id) ? item.id : `tv_item_${Date.now()}_${idx}`,
+            mediaType: item.mediaType === "video" || item.mediaType === "youtube" || item.mediaType === "news_feed" || item.mediaType === "embed" ? item.mediaType : "image",
+            url: this.sanitizeUrl(item.url).slice(0, 2e3) || item.url.trim().slice(0, 2e3),
+            title: typeof item.title === "string" ? item.title.trim().slice(0, 120) : "",
+            durationSec: Number.isFinite(Number(item.durationSec)) ? Math.max(3, Math.min(600, Math.round(Number(item.durationSec)))) : 10
+          })) : []
+        },
+        soundSettings: {
+          enabled: typeof input.broadcastSettings?.soundSettings?.enabled === "boolean" ? input.broadcastSettings.soundSettings.enabled : true,
+          obsEnabled: typeof input.broadcastSettings?.soundSettings?.obsEnabled === "boolean" ? input.broadcastSettings.soundSettings.obsEnabled : true,
+          effectsVolume: Number.isFinite(Number(input.broadcastSettings?.soundSettings?.effectsVolume)) ? Math.max(0, Math.min(100, Math.round(Number(input.broadcastSettings?.soundSettings?.effectsVolume)))) : 80,
+          crowdVolume: Number.isFinite(Number(input.broadcastSettings?.soundSettings?.crowdVolume)) ? Math.max(0, Math.min(100, Math.round(Number(input.broadcastSettings?.soundSettings?.crowdVolume)))) : 28,
+          voiceRate: Number.isFinite(Number(input.broadcastSettings?.soundSettings?.voiceRate)) ? Math.round(Math.max(0.6, Math.min(1.6, Number(input.broadcastSettings?.soundSettings?.voiceRate))) * 100) / 100 : 1.05,
+          voiceVolume: Number.isFinite(Number(input.broadcastSettings?.soundSettings?.voiceVolume)) ? Math.max(0, Math.min(100, Math.round(Number(input.broadcastSettings?.soundSettings?.voiceVolume)))) : 90,
+          customSounds: {
+            fourUrl: typeof input.broadcastSettings?.soundSettings?.customSounds?.fourUrl === "string" ? this.sanitizeUrl(input.broadcastSettings.soundSettings.customSounds.fourUrl).slice(0, 2e3) : "",
+            sixUrl: typeof input.broadcastSettings?.soundSettings?.customSounds?.sixUrl === "string" ? this.sanitizeUrl(input.broadcastSettings.soundSettings.customSounds.sixUrl).slice(0, 2e3) : "",
+            wicketUrl: typeof input.broadcastSettings?.soundSettings?.customSounds?.wicketUrl === "string" ? this.sanitizeUrl(input.broadcastSettings.soundSettings.customSounds.wicketUrl).slice(0, 2e3) : "",
+            crowdUrl: typeof input.broadcastSettings?.soundSettings?.customSounds?.crowdUrl === "string" ? this.sanitizeUrl(input.broadcastSettings.soundSettings.customSounds.crowdUrl).slice(0, 2e3) : ""
+          }
+        }
+      },
+      updatedAt: typeof input.updatedAt === "number" && Number.isFinite(input.updatedAt) && input.updatedAt >= 0 ? input.updatedAt : 0
+    };
+  }
+  sanitizeUrl(url) {
+    const trimmed = url.trim();
+    if (!trimmed) return "";
+    if (/^(https?:\/\/|\/)/i.test(trimmed)) {
+      return trimmed;
+    }
+    if (/^[a-z0-9.-]+\.[a-z]{2,}/i.test(trimmed)) {
+      return `https://${trimmed}`;
+    }
+    return "";
+  }
+  async saveToDisk() {
+    try {
+      await fs5.mkdir(DATA_DIR4, { recursive: true });
+      await fs5.writeFile(MONETIZATION_FILE, JSON.stringify(this.config, null, 2), "utf-8");
+    } catch (err) {
+      console.error("[MONETIZATION] Failed to save config to disk:", err);
+    }
+  }
+  getConfig() {
+    return structuredClone(this.config);
+  }
+  async updateConfig(patch) {
+    const currentBroadcast = this.config.broadcastSettings || {
+      animationsEnabled: true,
+      breakScreen: { active: false, type: "drinks", subtitle: "" },
+      winProbabilityEnabled: true,
+      winProbabilityOverride: { enabled: false, battingTeamPct: 50 },
+      obsPanels: { targetPanel: true, winProbabilityBar: true, runRateGraph: true },
+      appDownload: { enabled: true, apkUrl: "", version: "1.0.0" },
+      sixProCricket: { enabled: true, apkUrl: "", sizeLabel: "12 MB" }
+    };
+    const merged = this.mergeWithDefaults({
+      ...this.config,
+      ...patch,
+      slots: {
+        topBanner: {
+          ...this.config.slots.topBanner,
+          ...patch.slots?.topBanner || {}
+        },
+        inContent: {
+          ...this.config.slots.inContent,
+          ...patch.slots?.inContent || {}
+        },
+        footerBanner: {
+          ...this.config.slots.footerBanner,
+          ...patch.slots?.footerBanner || {}
+        },
+        mobileBanner: {
+          ...this.config.slots.mobileBanner || { enabled: true, slotId: "", imageUrl: "", linkUrl: "", title: "" },
+          ...patch.slots?.mobileBanner || {}
+        }
+      },
+      sponsor: {
+        ...this.config.sponsor,
+        ...patch.sponsor || {}
+      },
+      broadcastSettings: {
+        ...currentBroadcast,
+        ...patch.broadcastSettings || {},
+        breakScreen: {
+          ...currentBroadcast.breakScreen,
+          ...patch.broadcastSettings?.breakScreen || {}
+        },
+        winProbabilityOverride: {
+          ...currentBroadcast.winProbabilityOverride || { enabled: false, battingTeamPct: 50 },
+          ...patch.broadcastSettings?.winProbabilityOverride || {}
+        },
+        obsPanels: {
+          ...currentBroadcast.obsPanels || { targetPanel: true, winProbabilityBar: true, runRateGraph: true },
+          ...patch.broadcastSettings?.obsPanels || {}
+        },
+        appDownload: {
+          ...currentBroadcast.appDownload || { enabled: true, apkUrl: "", version: "1.0.0" },
+          ...patch.broadcastSettings?.appDownload || {}
+        },
+        sixProCricket: {
+          ...currentBroadcast.sixProCricket || { enabled: true, apkUrl: "", sizeLabel: "12 MB" },
+          ...patch.broadcastSettings?.sixProCricket || {}
+        },
+        nextMatch: {
+          ...currentBroadcast.nextMatch || { matchName: "", matchTime: "" },
+          ...patch.broadcastSettings?.nextMatch || {}
+        },
+        announcement: {
+          ...currentBroadcast.announcement || { enabled: false, text: "", linkUrl: "" },
+          ...patch.broadcastSettings?.announcement || {}
+        },
+        mobileApp: {
+          ...currentBroadcast.mobileApp || DEFAULT_CONFIG.broadcastSettings.mobileApp,
+          ...patch.broadcastSettings?.mobileApp || {}
+        },
+        holdScreen: {
+          ...currentBroadcast.holdScreen || {
+            active: false,
+            reason: "Break",
+            obsEnabled: false,
+            videoEnabled: false,
+            videoUrls: [],
+            videoLoop: true,
+            sponsorEnabled: false,
+            sponsorMode: "with_content",
+            sponsorImageUrl: "",
+            sponsorLinkUrl: ""
+          },
+          ...patch.broadcastSettings?.holdScreen || {}
+        },
+        matchTimer: {
+          ...currentBroadcast.matchTimer || { active: false, startedAt: 0, accumulatedMs: 0 },
+          ...patch.broadcastSettings?.matchTimer || {}
+        },
+        tvScreen: {
+          ...currentBroadcast.tvScreen || DEFAULT_CONFIG.broadcastSettings.tvScreen,
+          ...patch.broadcastSettings?.tvScreen || {}
+        },
+        soundSettings: {
+          ...currentBroadcast.soundSettings || DEFAULT_CONFIG.broadcastSettings.soundSettings,
+          ...patch.broadcastSettings?.soundSettings || {},
+          customSounds: {
+            ...currentBroadcast.soundSettings?.customSounds || {},
+            ...patch.broadcastSettings?.soundSettings?.customSounds || {}
+          }
+        }
+      },
+      updatedAt: Date.now()
+    });
+    this.config = merged;
+    await this.saveToDisk();
+    for (const listener of this.listeners) {
+      try {
+        listener(this.getConfig());
+      } catch {
+      }
+    }
+    return this.getConfig();
+  }
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+};
+var monetizationService = new MonetizationService();
+
+// server/viewer-tracker.ts
+import fs6 from "fs";
+import path6 from "path";
+var VIEWER_TTL_MS = 5e4;
+var PRUNE_INTERVAL_MS = 1e4;
+var STATS_FILE_PATH = path6.resolve(process.cwd(), "data", "viewer-stats.json");
+var ViewerTracker = class {
+  constructor() {
+    this.sessions = /* @__PURE__ */ new Map();
+    this.subscribers = /* @__PURE__ */ new Set();
+    this.peakViewers = 0;
+    this.lastBroadcastKey = "";
+    this.broadcastTimer = null;
+    this.loadPeakFromDisk();
+    setInterval(() => {
+      this.pruneStale();
+    }, PRUNE_INTERVAL_MS);
+  }
+  normalizeView(rawView) {
+    const v = String(rawView || "").trim().toLowerCase();
+    if (v === "android" || v === "app" || v === "mobile") return "mobile";
+    if (v === "overlay" || v === "obs") return "obs";
+    if (v === "admin" || v === "studio") return "admin";
+    return "web";
+  }
+  loadPeakFromDisk() {
+    try {
+      if (fs6.existsSync(STATS_FILE_PATH)) {
+        const raw = fs6.readFileSync(STATS_FILE_PATH, "utf-8");
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.peak === "number" && parsed.peak >= 0) {
+          this.peakViewers = parsed.peak;
+        }
+      }
+    } catch {
+    }
+  }
+  savePeakToDisk() {
+    try {
+      fs6.mkdirSync(path6.dirname(STATS_FILE_PATH), { recursive: true });
+      fs6.writeFileSync(
+        STATS_FILE_PATH,
+        JSON.stringify({ peak: this.peakViewers, updatedAt: Date.now() }, null, 2),
+        "utf-8"
+      );
+    } catch {
+    }
+  }
+  getStats() {
+    const now = Date.now();
+    let web = 0;
+    let mobile = 0;
+    let obs = 0;
+    let admin = 0;
+    for (const [sid, entry] of this.sessions.entries()) {
+      if (now - entry.lastSeen > VIEWER_TTL_MS) {
+        this.sessions.delete(sid);
+        continue;
+      }
+      if (entry.view === "web") web += 1;
+      else if (entry.view === "mobile") mobile += 1;
+      else if (entry.view === "obs") obs += 1;
+      else if (entry.view === "admin") admin += 1;
+    }
+    const total = web + mobile + obs;
+    if (total > this.peakViewers) {
+      this.peakViewers = total;
+      this.savePeakToDisk();
+    }
+    return {
+      total,
+      web,
+      mobile,
+      obs,
+      admin,
+      peak: this.peakViewers,
+      updatedAt: now
+    };
+  }
+  registerPing(sessionId, rawView) {
+    const cleanId = String(sessionId || "").trim().slice(0, 128);
+    if (!cleanId) return this.getStats();
+    const nextView = this.normalizeView(rawView);
+    const prev = this.sessions.get(cleanId);
+    const changed = !prev || prev.view !== nextView;
+    this.sessions.set(cleanId, {
+      sessionId: cleanId,
+      view: nextView,
+      lastSeen: Date.now()
+    });
+    const stats = this.getStats();
+    if (changed) {
+      this.scheduleBroadcast();
+    } else {
+      const signature = `${stats.total}:${stats.web}:${stats.mobile}:${stats.obs}:${stats.admin}:${stats.peak}`;
+      if (signature !== this.lastBroadcastKey) {
+        this.scheduleBroadcast();
+      }
+    }
+    return stats;
+  }
+  markOffline(sessionId) {
+    const cleanId = String(sessionId || "").trim().slice(0, 128);
+    if (cleanId && this.sessions.delete(cleanId)) {
+      this.scheduleBroadcast();
+    }
+    return this.getStats();
+  }
+  pruneStale() {
+    const now = Date.now();
+    let removed = false;
+    for (const [sid, entry] of this.sessions.entries()) {
+      if (now - entry.lastSeen > VIEWER_TTL_MS) {
+        this.sessions.delete(sid);
+        removed = true;
+      }
+    }
+    if (removed) {
+      this.scheduleBroadcast();
+    }
+  }
+  scheduleBroadcast() {
+    if (this.broadcastTimer) return;
+    this.broadcastTimer = setTimeout(() => {
+      this.broadcastTimer = null;
+      const stats = this.getStats();
+      const signature = `${stats.total}:${stats.web}:${stats.mobile}:${stats.obs}:${stats.admin}:${stats.peak}`;
+      if (signature === this.lastBroadcastKey) return;
+      this.lastBroadcastKey = signature;
+      for (const cb of this.subscribers) {
+        try {
+          cb(stats);
+        } catch {
+        }
+      }
+    }, 300);
+  }
+  subscribe(cb) {
+    this.subscribers.add(cb);
+    return () => {
+      this.subscribers.delete(cb);
+    };
+  }
+};
+var viewerTracker = new ViewerTracker();
+
+// server/cricket-news-service.ts
+import fs7 from "fs/promises";
+import fsSync2 from "fs";
+import path7 from "path";
+import crypto from "crypto";
+import { load as load2 } from "cheerio";
+var DATA_DIR5 = path7.resolve(process.cwd(), "data");
+var SETTINGS_FILE = path7.join(DATA_DIR5, "cricket-news-settings.json");
+var ADMIN_NEWS_FILE = path7.join(DATA_DIR5, "admin-news.json");
+var KNOWN_PLAYER_ALIASES = [
+  { name: "Virat Kohli", teamCode: "IND", aliases: ["Kohli"] },
+  { name: "Rohit Sharma", teamCode: "IND", aliases: ["Rohit"] },
+  { name: "Jasprit Bumrah", teamCode: "IND", aliases: ["Bumrah"] },
+  { name: "MS Dhoni", teamCode: "IND", aliases: ["Dhoni"] },
+  { name: "Shubman Gill", teamCode: "IND", aliases: ["Gill"] },
+  { name: "Rishabh Pant", teamCode: "IND", aliases: ["Pant"] },
+  { name: "Hardik Pandya", teamCode: "IND", aliases: ["Pandya", "Hardik"] },
+  { name: "Suryakumar Yadav", teamCode: "IND", aliases: ["Suryakumar", "SKY"] },
+  { name: "KL Rahul", teamCode: "IND" },
+  { name: "Ravindra Jadeja", teamCode: "IND", aliases: ["Jadeja"] },
+  { name: "Yashasvi Jaiswal", teamCode: "IND", aliases: ["Jaiswal"] },
+  { name: "Sanju Samson", teamCode: "IND", aliases: ["Samson"] },
+  { name: "Arshdeep Singh", teamCode: "IND", aliases: ["Arshdeep"] },
+  { name: "Mohammed Siraj", teamCode: "IND", aliases: ["Siraj"] },
+  { name: "Mohammed Shami", teamCode: "IND", aliases: ["Shami"] },
+  { name: "Kuldeep Yadav", teamCode: "IND", aliases: ["Kuldeep"] },
+  { name: "Abhishek Sharma", teamCode: "IND" },
+  { name: "Tilak Varma", teamCode: "IND" },
+  { name: "Babar Azam", teamCode: "PAK", aliases: ["Babar"] },
+  { name: "Mohammad Rizwan", teamCode: "PAK", aliases: ["Rizwan"] },
+  { name: "Shaheen Shah Afridi", teamCode: "PAK", aliases: ["Shaheen Afridi", "Shaheen"] },
+  { name: "Naseem Shah", teamCode: "PAK", aliases: ["Naseem"] },
+  { name: "Fakhar Zaman", teamCode: "PAK", aliases: ["Fakhar"] },
+  { name: "Shadab Khan", teamCode: "PAK", aliases: ["Shadab"] },
+  { name: "Haris Rauf", teamCode: "PAK", aliases: ["Rauf"] },
+  { name: "Saim Ayub", teamCode: "PAK", aliases: ["Saim Ayub"] },
+  { name: "Salman Ali Agha", teamCode: "PAK", aliases: ["Salman Agha"] },
+  { name: "Pat Cummins", teamCode: "AUS", aliases: ["Cummins"] },
+  { name: "Steve Smith", teamCode: "AUS", aliases: ["Steven Smith"] },
+  { name: "Travis Head", teamCode: "AUS", aliases: ["Travis Head"] },
+  { name: "Mitchell Starc", teamCode: "AUS", aliases: ["Starc"] },
+  { name: "Glenn Maxwell", teamCode: "AUS", aliases: ["Maxwell"] },
+  { name: "David Warner", teamCode: "AUS", aliases: ["Warner"] },
+  { name: "Josh Hazlewood", teamCode: "AUS", aliases: ["Hazlewood"] },
+  { name: "Adam Zampa", teamCode: "AUS", aliases: ["Zampa"] },
+  { name: "Mitchell Marsh", teamCode: "AUS" },
+  { name: "Ben Stokes", teamCode: "ENG", aliases: ["Stokes"] },
+  { name: "Joe Root", teamCode: "ENG", aliases: ["Root"] },
+  { name: "Jos Buttler", teamCode: "ENG", aliases: ["Buttler"] },
+  { name: "Harry Brook", teamCode: "ENG", aliases: ["Brook"] },
+  { name: "Jofra Archer", teamCode: "ENG", aliases: ["Archer"] },
+  { name: "Mark Wood", teamCode: "ENG" },
+  { name: "Phil Salt", teamCode: "ENG", aliases: ["Salt"] },
+  { name: "Kane Williamson", teamCode: "NZ", aliases: ["Williamson"] },
+  { name: "Trent Boult", teamCode: "NZ", aliases: ["Boult"] },
+  { name: "Rachin Ravindra", teamCode: "NZ", aliases: ["Rachin"] },
+  { name: "Mitchell Santner", teamCode: "NZ", aliases: ["Santner"] },
+  { name: "Kagiso Rabada", teamCode: "SA", aliases: ["Rabada"] },
+  { name: "Quinton de Kock", teamCode: "SA", aliases: ["de Kock"] },
+  { name: "Heinrich Klaasen", teamCode: "SA", aliases: ["Klaasen"] },
+  { name: "Aiden Markram", teamCode: "SA", aliases: ["Markram"] },
+  { name: "Temba Bavuma", teamCode: "SA", aliases: ["Bavuma"] },
+  { name: "Rashid Khan", teamCode: "AFG", aliases: ["Rashid Khan"] },
+  { name: "Rahmanullah Gurbaz", teamCode: "AFG", aliases: ["Gurbaz"] },
+  { name: "Shakib Al Hasan", teamCode: "BAN", aliases: ["Shakib"] },
+  { name: "Litton Das", teamCode: "BAN", aliases: ["Litton"] },
+  { name: "Mustafizur Rahman", teamCode: "BAN", aliases: ["Mustafizur"] },
+  { name: "Nicholas Pooran", teamCode: "WI", aliases: ["Pooran"] },
+  { name: "Andre Russell", teamCode: "WI", aliases: ["Russell"] },
+  { name: "Shai Hope", teamCode: "WI", aliases: ["Shai Hope"] },
+  { name: "Jason Holder", teamCode: "WI", aliases: ["Holder"] },
+  { name: "Alzarri Joseph", teamCode: "WI" },
+  { name: "Wanindu Hasaranga", teamCode: "SL", aliases: ["Hasaranga"] },
+  { name: "Pathum Nissanka", teamCode: "SL", aliases: ["Nissanka"] },
+  { name: "Charith Asalanka", teamCode: "SL", aliases: ["Asalanka"] },
+  { name: "Kusal Mendis", teamCode: "SL", aliases: ["Mendis"] },
+  { name: "AB de Villiers", teamCode: "SA", aliases: ["de Villiers"] },
+  { name: "Sachin Tendulkar", teamCode: "IND", aliases: ["Tendulkar", "Sachin"] },
+  { name: "Ravichandran Ashwin", teamCode: "IND", aliases: ["R Ashwin", "Ashwin"] },
+  { name: "Shreyas Iyer", teamCode: "IND", aliases: ["Iyer"] },
+  { name: "Axar Patel", teamCode: "IND", aliases: ["Axar"] },
+  { name: "Varun Chakaravarthy", teamCode: "IND" },
+  { name: "Marnus Labuschagne", teamCode: "AUS", aliases: ["Labuschagne"] },
+  { name: "Usman Khawaja", teamCode: "AUS", aliases: ["Khawaja"] },
+  { name: "Alex Carey", teamCode: "AUS" },
+  { name: "Nathan Lyon", teamCode: "AUS", aliases: ["Lyon"] },
+  { name: "Ricky Ponting", teamCode: "AUS", aliases: ["Ponting"] },
+  { name: "Daryl Mitchell", teamCode: "NZ" },
+  { name: "Tom Latham", teamCode: "NZ", aliases: ["Latham"] },
+  { name: "Devon Conway", teamCode: "NZ", aliases: ["Conway"] },
+  { name: "Rachin Ravindra", teamCode: "NZ" },
+  { name: "Matt Henry", teamCode: "NZ" },
+  { name: "Tim Southee", teamCode: "NZ", aliases: ["Southee"] },
+  { name: "Brendon McCullum", teamCode: "ENG", aliases: ["McCullum"] },
+  { name: "Zak Crawley", teamCode: "ENG", aliases: ["Crawley"] },
+  { name: "Ben Duckett", teamCode: "ENG", aliases: ["Duckett"] },
+  { name: "Ollie Pope", teamCode: "ENG" },
+  { name: "Saud Shakeel", teamCode: "PAK", aliases: ["Saud Shakeel"] },
+  { name: "Shan Masood", teamCode: "PAK", aliases: ["Shan Masood"] },
+  { name: "Abrar Ahmed", teamCode: "PAK" },
+  { name: "Shahid Afridi", teamCode: "PAK" },
+  { name: "Wasim Akram", teamCode: "PAK", aliases: ["Wasim Akram"] },
+  { name: "Marco Jansen", teamCode: "SA", aliases: ["Jansen"] },
+  { name: "Rassie van der Dussen", teamCode: "SA" },
+  { name: "Mohammad Nabi", teamCode: "AFG", aliases: ["Nabi"] },
+  { name: "Mushfiqur Rahim", teamCode: "BAN", aliases: ["Mushfiqur"] },
+  { name: "Taskin Ahmed", teamCode: "BAN", aliases: ["Taskin"] }
+];
+var TEAM_KEYWORDS = [
+  { pattern: /\b(india|indian|bcci|team india)\b/i, code: "IND" },
+  { pattern: /\b(pakistan|pakistani|pcb|pak)\b/i, code: "PAK" },
+  { pattern: /\b(australia|australian|aussies|mcg|scg|ca)\b/i, code: "AUS" },
+  { pattern: /\b(england|english|ecb|eng)\b/i, code: "ENG" },
+  { pattern: /\b(new zealand|black caps|kiwis|basin reserve)\b/i, code: "NZ" },
+  { pattern: /\b(south africa|south african|proteas)\b/i, code: "SA" },
+  { pattern: /\b(sri lanka|sri lankan)\b/i, code: "SL" },
+  { pattern: /\b(bangladesh|bangladeshi|tigers)\b/i, code: "BAN" },
+  { pattern: /\b(west indies|west indian|windies)\b/i, code: "WI" },
+  { pattern: /\b(afghanistan|afghan|afg)\b/i, code: "AFG" }
+];
+var DEFAULT_SETTINGS = {
+  autoSyncEnabled: true,
+  source: "all",
+  query: "",
+  maxItems: 6,
+  preferPlayerImage: true,
+  updatedAt: Date.now()
+};
+var feedCache = /* @__PURE__ */ new Map();
+var FEED_CACHE_TTL_MS = 5 * 60 * 1e3;
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function buildPlayerMatchers() {
+  const byName = /* @__PURE__ */ new Map();
+  const addEntry = (name, teamCode, aliases = []) => {
+    const clean = name.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    const existing = byName.get(key);
+    if (existing) {
+      aliases.forEach((a) => {
+        if (a && !existing.aliases.includes(a)) existing.aliases.push(a);
+      });
+      if (!existing.teamCode && teamCode) existing.teamCode = teamCode;
+      return;
+    }
+    byName.set(key, {
+      name: clean,
+      teamCode: teamCode || "CRX",
+      aliases: [clean, ...aliases].filter((a) => a.trim().length >= 4)
+    });
+  };
+  KNOWN_PLAYER_ALIASES.forEach((p) => addEntry(p.name, p.teamCode, p.aliases || []));
+  Object.values(VERIFIED_PLAYERS).forEach((p) => {
+    addEntry(p.name, p.teamCode, []);
+  });
+  try {
+    const active = crexService.getActiveMatch()?.matchState;
+    if (active) {
+      const batCode = active.battingTeam?.code || "CRX";
+      const bowlCode = active.bowlingTeam?.code || "CRX";
+      if (active.striker?.name) addEntry(active.striker.name, batCode, []);
+      if (active.nonStriker?.name) addEntry(active.nonStriker.name, batCode, []);
+      if (active.currentBowler?.name) addEntry(active.currentBowler.name, bowlCode, []);
+      active.scorecards?.firstInnings?.batting?.forEach((b) => addEntry(b.name, active.scorecards?.firstInnings?.teamCode || batCode));
+      active.scorecards?.firstInnings?.bowling?.forEach((b) => addEntry(b.name, bowlCode));
+      active.scorecards?.secondInnings?.batting?.forEach((b) => addEntry(b.name, active.scorecards?.secondInnings?.teamCode || bowlCode));
+      active.scorecards?.secondInnings?.bowling?.forEach((b) => addEntry(b.name, batCode));
+    }
+  } catch {
+  }
+  return Array.from(byName.values());
+}
+function detectPlayerInText(text, matchers) {
+  if (!text) return null;
+  const fullSorted = [...matchers].sort((a, b) => b.name.length - a.name.length);
+  for (const entry of fullSorted) {
+    if (entry.name.length < 4) continue;
+    const rx = new RegExp(`\\b${escapeRegex(entry.name)}\\b`, "i");
+    if (rx.test(text)) {
+      return { name: entry.name, teamCode: entry.teamCode };
+    }
+  }
+  for (const entry of matchers) {
+    for (const alias of entry.aliases) {
+      if (alias === entry.name || alias.length < 4) continue;
+      const rx = new RegExp(`\\b${escapeRegex(alias)}\\b`, "i");
+      if (rx.test(text)) {
+        return { name: entry.name, teamCode: entry.teamCode };
+      }
+    }
+  }
+  return null;
+}
+function detectTeamCodeInText(text) {
+  for (const t of TEAM_KEYWORDS) {
+    if (t.pattern.test(text)) return t.code;
+  }
+  return null;
+}
+function inferCategory(title, description) {
+  const combined = `${title} ${description}`.toLowerCase();
+  if (/(breaking|ruled out|injured|injury|shock|banned|suspended|resigns|sacked)/i.test(combined)) {
+    return "Breaking";
+  }
+  if (/\b(icc|world cup|champions trophy|wtc|world test championship|rankings?|t20 world cup)\b/i.test(combined)) {
+    return "ICC";
+  }
+  if (/(transfer|auction|signed|retained|released|trade|squad|draft|captain)/i.test(combined)) {
+    return "Transfer";
+  }
+  if (/\b(ranji|psl|ipl|bbl|cpl|sa20|ilt20|county|vitality blast|sheffield shield|domestic|quaid-e-azam|super smash)\b/i.test(combined)) {
+    return "Domestic";
+  }
+  if (/\b(bilateral|tour of|odi|t20i|test match|international|series)\b/i.test(combined)) {
+    return "International";
+  }
+  if (/(beat|win|won|century|hundred|wicket|match|score|chase|final)/i.test(combined)) {
+    return "Match Update";
+  }
+  return "General";
+}
+function sanitizeHttpImageUrl(raw) {
+  if (!raw) return void 0;
+  let trimmed = raw.trim();
+  if (!trimmed) return void 0;
+  if (trimmed.startsWith("http://")) {
+    trimmed = `https://${trimmed.slice(7)}`;
+  }
+  if (trimmed.startsWith("https://")) {
+    if (trimmed.includes("lh3.googleusercontent.com/J6_coFbogxhRI9iM864NL_liGXvsQp2AupsKei7z0cNNfDvGUmWUy20nuUhkREQyrpY4bEeIBuc")) {
+      return void 0;
+    }
+    return trimmed.slice(0, 1900);
+  }
+  return void 0;
+}
+function formatDateIso(rawDate) {
+  if (!rawDate) return (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const parsed = Date.parse(rawDate);
+  if (!Number.isNaN(parsed)) {
+    return new Date(parsed).toISOString().slice(0, 10);
+  }
+  return (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+}
+function stripHtmlSummary(rawHtml, fallbackTitle) {
+  if (!rawHtml) return fallbackTitle;
+  try {
+    const $ = load2(rawHtml);
+    const clean = $.text().replace(/\s+/g, " ").trim();
+    if (!clean) return fallbackTitle;
+    return clean.slice(0, 420);
+  } catch {
+    return rawHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 420) || fallbackTitle;
+  }
+}
+async function fetchRssXml(url) {
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; LiveCricketHD/2.0; +https://livecricket.app)",
+        Accept: "application/rss+xml, application/xml, text/xml, */*"
+      },
+      signal: AbortSignal.timeout(5500)
+    });
+    if (!res.ok) return null;
+    return await res.text();
+  } catch {
+    return null;
+  }
+}
+function buildSourceUrls(source, query) {
+  const cleanQuery = query.trim().replace(/[^\w\s-]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+  const gNewsSearch = cleanQuery ? `https://news.google.com/rss/search?q=${encodeURIComponent(`cricket ${cleanQuery}`)}&hl=en-US&gl=US&ceid=US:en` : "https://news.google.com/rss/search?q=cricket+when:3d&hl=en-US&gl=US&ceid=US:en";
+  const espn = {
+    url: "https://www.espncricinfo.com/rss/content/story/feeds/0.xml",
+    sourceName: "ESPNcricinfo"
+  };
+  const bbc = {
+    url: "https://feeds.bbci.co.uk/sport/cricket/rss.xml",
+    sourceName: "BBC Sport Cricket"
+  };
+  const gnews = {
+    url: gNewsSearch,
+    sourceName: cleanQuery ? `Cricket News (${cleanQuery})` : "Google News Cricket"
+  };
+  if (source === "espncricinfo") return [espn];
+  if (source === "bbc") return [bbc];
+  if (source === "googlenews") return [gnews];
+  return [espn, bbc, gnews];
+}
+function parseRssFeedItems(xml, sourceName, matchers) {
+  const results = [];
+  const $ = load2(xml, { xmlMode: true });
+  $("item").each((idx, el) => {
+    if (results.length >= 16) return false;
+    const item = $(el);
+    const title = item.find("title").first().text().replace(/\s+/g, " ").trim();
+    if (!title) return;
+    const rawDesc = item.find("description").first().text() || item.find("content\\:encoded").first().text() || "";
+    const description = stripHtmlSummary(rawDesc, title);
+    const pubDate = item.find("pubDate").first().text() || item.find("dc\\:date").first().text() || "";
+    const articleUrl = item.find("link").first().text().trim();
+    let rawArticleImg = item.find("media\\:content").attr("url") || item.find("media\\:thumbnail").attr("url") || item.find('enclosure[type^="image"]').attr("url") || item.find("enclosure").attr("url") || "";
+    if (!rawArticleImg && rawDesc.includes("<img")) {
+      try {
+        const $desc = load2(rawDesc);
+        rawArticleImg = $desc("img").first().attr("src") || "";
+      } catch {
+      }
+    }
+    const articleImageUrl = sanitizeHttpImageUrl(rawArticleImg);
+    const combinedText = `${title} ${description}`;
+    const matchedPlayer = detectPlayerInText(combinedText, matchers);
+    const detectedTeam = matchedPlayer?.teamCode || detectTeamCodeInText(combinedText) || void 0;
+    const playerImageUrl = matchedPlayer ? `/api/player/photo?name=${encodeURIComponent(matchedPlayer.name)}&team=${encodeURIComponent(matchedPlayer.teamCode)}` : void 0;
+    const teamFallbackUrl = detectedTeam ? `/api/team/flag/${encodeURIComponent(detectedTeam)}` : void 0;
+    const recommendedImageUrl = playerImageUrl || articleImageUrl || teamFallbackUrl || "";
+    const slugHash = crypto.createHash("sha256").update(`${sourceName}|${articleUrl || title}|${idx}`).digest("hex").slice(0, 16);
+    results.push({
+      id: `rss_${slugHash}`,
+      title: title.slice(0, 200),
+      description: description.slice(0, 1200),
+      date: formatDateIso(pubDate),
+      sourceName,
+      articleUrl,
+      articleImageUrl,
+      playerImageUrl,
+      matchedPlayerName: matchedPlayer?.name,
+      matchedTeamCode: detectedTeam,
+      recommendedImageUrl,
+      suggestedCategory: inferCategory(title, description)
+    });
+  });
+  return results;
+}
+var CricketNewsService = class {
+  constructor() {
+    this.settings = { ...DEFAULT_SETTINGS };
+    this.adminNews = [];
+    this.loadFromDisk();
+  }
+  loadFromDisk() {
+    try {
+      fsSync2.mkdirSync(DATA_DIR5, { recursive: true });
+      if (fsSync2.existsSync(SETTINGS_FILE)) {
+        const raw = JSON.parse(fsSync2.readFileSync(SETTINGS_FILE, "utf-8"));
+        this.settings = {
+          autoSyncEnabled: raw.autoSyncEnabled !== void 0 ? Boolean(raw.autoSyncEnabled) : true,
+          source: ["all", "espncricinfo", "bbc", "googlenews"].includes(raw.source) ? raw.source : "all",
+          query: typeof raw.query === "string" ? raw.query.slice(0, 60) : "",
+          maxItems: typeof raw.maxItems === "number" && Number.isFinite(raw.maxItems) ? Math.max(2, Math.min(12, Math.round(raw.maxItems))) : 6,
+          preferPlayerImage: raw.preferPlayerImage !== void 0 ? Boolean(raw.preferPlayerImage) : true,
+          updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now()
+        };
+      }
+      if (fsSync2.existsSync(ADMIN_NEWS_FILE)) {
+        const rawNews = JSON.parse(fsSync2.readFileSync(ADMIN_NEWS_FILE, "utf-8"));
+        if (Array.isArray(rawNews)) {
+          this.adminNews = rawNews;
+        }
+      }
+    } catch (err) {
+      console.warn("[CricketNewsService] Could not load persisted state:", err);
+    }
+  }
+  async persistSettings() {
+    try {
+      await fs7.mkdir(DATA_DIR5, { recursive: true });
+      await fs7.writeFile(SETTINGS_FILE, JSON.stringify(this.settings, null, 2), "utf-8");
+    } catch (err) {
+      console.warn("[CricketNewsService] Failed saving settings:", err);
+    }
+  }
+  async persistAdminNews() {
+    try {
+      await fs7.mkdir(DATA_DIR5, { recursive: true });
+      await fs7.writeFile(ADMIN_NEWS_FILE, JSON.stringify(this.adminNews, null, 2), "utf-8");
+    } catch (err) {
+      console.warn("[CricketNewsService] Failed saving admin news:", err);
+    }
+  }
+  getSettings() {
+    return { ...this.settings };
+  }
+  async updateSettings(patch) {
+    this.settings = {
+      autoSyncEnabled: patch.autoSyncEnabled !== void 0 ? Boolean(patch.autoSyncEnabled) : this.settings.autoSyncEnabled,
+      source: patch.source && ["all", "espncricinfo", "bbc", "googlenews"].includes(patch.source) ? patch.source : this.settings.source,
+      query: typeof patch.query === "string" ? patch.query.trim().slice(0, 60) : this.settings.query,
+      maxItems: typeof patch.maxItems === "number" && Number.isFinite(patch.maxItems) ? Math.max(2, Math.min(12, Math.round(patch.maxItems))) : this.settings.maxItems,
+      preferPlayerImage: patch.preferPlayerImage !== void 0 ? Boolean(patch.preferPlayerImage) : this.settings.preferPlayerImage,
+      updatedAt: Date.now()
+    };
+    feedCache.clear();
+    await this.persistSettings();
+    return this.getSettings();
+  }
+  getAdminNews() {
+    return [...this.adminNews].sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      if (a.isBreaking !== b.isBreaking) return a.isBreaking ? -1 : 1;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+  }
+  async upsertAdminNews(item) {
+    const resolvedFeatured = typeof item.featuredImageUrl === "string" && item.featuredImageUrl.trim() ? item.featuredImageUrl.trim().slice(0, 2e3) : typeof item.imageUrl === "string" ? item.imageUrl.trim().slice(0, 2e3) : "";
+    const resolvedBody = typeof item.body === "string" && item.body.trim() ? item.body.trim().slice(0, 5e4) : String(item.description || "").trim().slice(0, 5e4);
+    const resolvedDesc = String(item.description || "").trim().slice(0, 1200) || (resolvedBody.length > 320 ? `${resolvedBody.slice(0, 317).trim()}...` : resolvedBody);
+    const cleanItem = {
+      id: String(item.id || `news_${Date.now()}`).slice(0, 128),
+      title: String(item.title || "").trim().slice(0, 200),
+      description: resolvedDesc,
+      body: resolvedBody,
+      imageUrl: resolvedFeatured,
+      featuredImageUrl: resolvedFeatured,
+      date: String(item.date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)).slice(0, 40),
+      category: [
+        "Domestic",
+        "International",
+        "ICC",
+        "Match Update",
+        "Breaking",
+        "Transfer",
+        "General"
+      ].includes(item.category) ? item.category : "General",
+      pinned: Boolean(item.pinned),
+      isBreaking: Boolean(item.isBreaking),
+      createdAt: item.createdAt || Date.now(),
+      updatedAt: item.updatedAt || Date.now(),
+      authorUid: item.authorUid
+    };
+    const idx = this.adminNews.findIndex((n) => n.id === cleanItem.id);
+    if (idx >= 0) {
+      this.adminNews[idx] = cleanItem;
+    } else {
+      this.adminNews.unshift(cleanItem);
+    }
+    this.adminNews = this.adminNews.slice(0, 80);
+    await this.persistAdminNews();
+    return this.getAdminNews();
+  }
+  async deleteAdminNews(id) {
+    this.adminNews = this.adminNews.filter((n) => n.id !== id);
+    await this.persistAdminNews();
+    return this.getAdminNews();
+  }
+  async fetchCricketNewsFeed(options) {
+    const source = options?.source && ["all", "espncricinfo", "bbc", "googlenews"].includes(options.source) ? options.source : this.settings.source;
+    const query = typeof options?.query === "string" ? options.query.trim().slice(0, 60) : this.settings.query;
+    const limit = Math.max(1, Math.min(18, options?.limit || this.settings.maxItems || 8));
+    const preferPlayerImage = options?.preferPlayerImage !== void 0 ? options.preferPlayerImage : this.settings.preferPlayerImage;
+    const cacheKey = `${source}|${query.toLowerCase()}|${preferPlayerImage}`;
+    const cached = feedCache.get(cacheKey);
+    if (!options?.forceRefresh && cached && Date.now() - cached.fetchedAt < FEED_CACHE_TTL_MS) {
+      return cached.items.slice(0, limit);
+    }
+    const targets = buildSourceUrls(source, query);
+    const matchers = buildPlayerMatchers();
+    const xmlResults = await Promise.all(
+      targets.map(async (t) => {
+        const xml = await fetchRssXml(t.url);
+        if (!xml) return [];
+        return parseRssFeedItems(xml, t.sourceName, matchers);
+      })
+    );
+    const seenTitles = /* @__PURE__ */ new Set();
+    const seenIds = /* @__PURE__ */ new Set();
+    let combined = [];
+    for (const list of xmlResults) {
+      for (const item of list) {
+        const normTitle = item.title.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 48);
+        if (!normTitle || seenTitles.has(normTitle) || seenIds.has(item.id)) continue;
+        seenTitles.add(normTitle);
+        seenIds.add(item.id);
+        if (query && source !== "googlenews") {
+          const qLower = query.toLowerCase();
+          const haystack = `${item.title} ${item.description} ${item.matchedPlayerName || ""}`.toLowerCase();
+          if (!haystack.includes(qLower)) continue;
+        }
+        const recommendedImageUrl = preferPlayerImage ? item.playerImageUrl || item.articleImageUrl || (item.matchedTeamCode ? `/api/team/flag/${encodeURIComponent(item.matchedTeamCode)}` : "") : item.articleImageUrl || item.playerImageUrl || (item.matchedTeamCode ? `/api/team/flag/${encodeURIComponent(item.matchedTeamCode)}` : "");
+        combined.push({
+          ...item,
+          recommendedImageUrl
+        });
+      }
+    }
+    combined.sort((a, b) => {
+      const aScore = a.playerImageUrl ? 2 : a.articleImageUrl ? 1 : 0;
+      const bScore = b.playerImageUrl ? 2 : b.articleImageUrl ? 1 : 0;
+      if (bScore !== aScore && b.date === a.date) return bScore - aScore;
+      return b.date.localeCompare(a.date);
+    });
+    feedCache.set(cacheKey, { fetchedAt: Date.now(), items: combined });
+    return combined.slice(0, limit);
+  }
+};
+var cricketNewsService = new CricketNewsService();
+
+// server/ai-news-studio-service.ts
+import fs8 from "fs/promises";
+import fsSync3 from "fs";
+import path8 from "path";
+import crypto2 from "crypto";
+import { GoogleGenAI, Type } from "@google/genai";
+
+// src/types/cricket.ts
+var AI_NEWS_CATEGORIES = [
+  { id: "pakistan_cricket", label: "Pakistan Cricket", urduLabel: "\u067E\u0627\u06A9\u0633\u062A\u0627\u0646 \u06A9\u0631\u06A9\u0679" },
+  { id: "international_cricket", label: "International Cricket", urduLabel: "\u0627\u0646\u0679\u0631\u0646\u06CC\u0634\u0646\u0644 \u06A9\u0631\u06A9\u0679" },
+  { id: "leagues", label: "T20 & Cricket Leagues", urduLabel: "\u06A9\u0631\u06A9\u0679 \u0644\u06CC\u06AF\u0632" },
+  { id: "players", label: "Players & Performances", urduLabel: "\u06A9\u06BE\u0644\u0627\u0691\u06CC \u0627\u0648\u0631 \u06A9\u0627\u0631\u06A9\u0631\u062F\u06AF\u06CC" },
+  { id: "match_schedules", label: "Match Schedules & Series", urduLabel: "\u0645\u06CC\u0686 \u0634\u06CC\u0688\u0648\u0644" },
+  { id: "transfers", label: "Squads & Transfers", urduLabel: "\u0627\u0633\u06A9\u0648\u0627\u0688 \u0627\u0648\u0631 \u062A\u0628\u0627\u062F\u0644\u06D2" },
+  { id: "injuries", label: "Injuries & Fitness", urduLabel: "\u0627\u0646\u062C\u0631\u06CC\u0632 \u0627\u0648\u0631 \u0641\u0679\u0646\u0633" },
+  { id: "major_sports", label: "Major Sports Headlines", urduLabel: "\u0627\u06C1\u0645 \u0627\u0633\u067E\u0648\u0631\u0679\u0633 \u062E\u0628\u0631\u06CC\u06BA" }
+];
+var AI_NEWS_VOICES = [
+  { id: "Charon", label: "Charon (Deep Studio Male)", tone: "Authoritative Pakistani TV Male Anchor" },
+  { id: "Kore", label: "Kore (Crisp Studio Female)", tone: "Poised Pakistani TV Female Anchor" },
+  { id: "Fenrir", label: "Fenrir (Bold Breaking Desk)", tone: "Energetic Breaking Sports Anchor" },
+  { id: "Puck", label: "Puck (Dynamic Match Host)", tone: "Upbeat Cricket Magazine Host" },
+  { id: "Zephyr", label: "Zephyr (Warm Evening Bulletin)", tone: "Smooth Prime-Time Presenter" }
+];
+var AI_NEWS_EDITORIAL_CATEGORIES = [
+  { id: "International", label: "International", urduLabel: "\u0627\u0646\u0679\u0631\u0646\u06CC\u0634\u0646\u0644" },
+  { id: "Domestic", label: "Domestic", urduLabel: "\u0688\u0648\u0645\u06CC\u0633\u0679\u06A9" },
+  { id: "Transfers", label: "Transfers", urduLabel: "\u062A\u0628\u0627\u062F\u0644\u06D2 \u0648 \u0627\u0633\u06A9\u0648\u0627\u0688" },
+  { id: "ICC", label: "ICC", urduLabel: "\u0622\u0626\u06CC \u0633\u06CC \u0633\u06CC" },
+  { id: "Match Update", label: "Match Update", urduLabel: "\u0645\u06CC\u0686 \u0627\u067E\u0688\u06CC\u0679" },
+  { id: "Injuries", label: "Injuries", urduLabel: "\u0627\u0646\u062C\u0631\u06CC\u0632 \u0648 \u0641\u0679\u0646\u0633" },
+  { id: "Breaking", label: "Breaking", urduLabel: "\u0628\u0631\u06CC\u06A9\u0646\u06AF \u0646\u06CC\u0648\u0632" },
+  { id: "General", label: "General", urduLabel: "\u062C\u0646\u0631\u0644 \u0627\u0633\u067E\u0648\u0631\u0679\u0633" }
+];
+
+// server/ai-news-studio-service.ts
+var DATA_DIR6 = path8.resolve(process.cwd(), "data");
+var STUDIO_STATE_FILE = path8.join(DATA_DIR6, "ai-news-studio.json");
+var AUDIO_CACHE_DIR = path8.join(DATA_DIR6, "ai-news-audio");
+var DEFAULT_CONFIG2 = {
+  enabled: true,
+  autoSwitchOnNoMatch: true,
+  companyName: "DATA VAULT SPORTS HD",
+  logoUrl: "",
+  anchorId: "male_pk",
+  anchorName: "Zain Tariq",
+  anchorTitle: "Senior Sports Anchor",
+  customAnchorImageUrl: "",
+  voiceName: "Charon",
+  voiceStyle: "Authoritative, clear Pakistani Urdu television sports news anchor",
+  speechRate: 1,
+  autoSpeak: true,
+  tickerSpeed: "normal",
+  broadcastTickerEnabled: true,
+  broadcastTickerMode: "auto",
+  broadcastTickerBreakingOnly: true,
+  broadcastTickerManualText: "",
+  broadcastCategoryFilter: "All",
+  refreshIntervalMinutes: 15,
+  bulletinDurationSec: 22,
+  categories: [
+    "pakistan_cricket",
+    "international_cricket",
+    "leagues",
+    "players",
+    "match_schedules",
+    "transfers",
+    "injuries",
+    "major_sports"
+  ],
+  showSourcesOnScreen: true,
+  updatedAt: 0
+};
+var VALID_CATEGORY_IDS = new Set(AI_NEWS_CATEGORIES.map((c) => c.id));
+var VALID_EDITORIAL_CATEGORIES = new Set(
+  AI_NEWS_EDITORIAL_CATEGORIES.map((c) => c.id)
+);
+var VALID_VOICE_IDS = new Set(AI_NEWS_VOICES.map((v) => v.id));
+var CATEGORY_MAP = new Map(AI_NEWS_CATEGORIES.map((c) => [c.id, c]));
+function normalizeEditorialCategory(raw, topicCategory = "pakistan_cricket", textHint = "", isBreaking = false) {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (VALID_EDITORIAL_CATEGORIES.has(trimmed)) {
+      return trimmed;
+    }
+    const lower = trimmed.toLowerCase();
+    if (lower === "transfer" || lower.includes("transfer") || lower.includes("squad") || lower.includes("draft") || lower.includes("signing")) {
+      return "Transfers";
+    }
+    if (lower.includes("domestic") || lower.includes("psl") || lower.includes("ipl") || lower.includes("bbl") || lower.includes("league")) {
+      return "Domestic";
+    }
+    if (lower.includes("icc")) return "ICC";
+    if (lower.includes("injur") || lower.includes("fitness")) return "Injuries";
+    if (lower.includes("internat")) return "International";
+    if (lower.includes("break")) return "Breaking";
+    if (lower.includes("match")) return "Match Update";
+  }
+  const combined = `${textHint || ""}`.toLowerCase();
+  if (/\b(transfer|signing|signed|draft|auction|retained|released|replacement|trade|squad announced|named squad)\b/i.test(combined)) {
+    return "Transfers";
+  }
+  if (/\b(injur|ruled out|hamstring|knee|fracture|fitness|rehab|recovery|scan)\b/i.test(combined)) {
+    return "Injuries";
+  }
+  if (/\b(icc|world cup|champions trophy|wtc|rankings|test championship)\b/i.test(combined)) {
+    return "ICC";
+  }
+  if (/\b(psl|ipl|bbl|sa20|ilt20|cpl|quaid-e-azam|national t20|champions cup|domestic|county|franchise)\b/i.test(combined)) {
+    return "Domestic";
+  }
+  if (isBreaking) {
+    return "Breaking";
+  }
+  switch (topicCategory) {
+    case "transfers":
+      return "Transfers";
+    case "injuries":
+      return "Injuries";
+    case "leagues":
+      return "Domestic";
+    case "international_cricket":
+    case "pakistan_cricket":
+      return "International";
+    case "match_schedules":
+      return "Match Update";
+    default:
+      return "General";
+  }
+}
+var CATEGORY_SEARCH_DESCRIPTIONS = {
+  pakistan_cricket: "Pakistan cricket team, PCB, PSL, Babar Azam, Shaheen Afridi, Mohammad Rizwan, Pakistan tours and squad updates",
+  international_cricket: "International cricket bilateral series, ICC events, India, Australia, England, New Zealand, South Africa, Sri Lanka match results",
+  leagues: "Franchise T20 and cricket leagues such as PSL, IPL, BBL, SA20, ILT20, CPL, The Hundred",
+  players: "Cricket player milestones, rankings, form updates, captaincy news, and standout performances",
+  match_schedules: "Upcoming cricket match schedules, fixtures, tour itineraries, and series dates",
+  transfers: "Player signings, franchise drafts, auctions, team transfers, and squad replacements",
+  injuries: "Cricketer injury reports, medical updates, fitness recoveries, and player unavailability",
+  major_sports: "Major global and Pakistani sports headlines including football, hockey, squash, javelin, Olympics"
+};
+var TEAM_KEYWORD_PATTERNS = [
+  { pattern: /\b(pakistan|pcb|pakistani|psl|lahore qalandars|karachi kings|peshawar zalmi|islamabad united|multan sultans|quetta gladiators)\b/i, code: "PAK" },
+  { pattern: /\b(india|indian|bcci|ipl)\b/i, code: "IND" },
+  { pattern: /\b(australia|australian|aussies|bbl)\b/i, code: "AUS" },
+  { pattern: /\b(england|english|ecb)\b/i, code: "ENG" },
+  { pattern: /\b(new zealand|black caps|kiwis)\b/i, code: "NZ" },
+  { pattern: /\b(south africa|proteas|sa20)\b/i, code: "SA" },
+  { pattern: /\b(sri lanka|sri lankan)\b/i, code: "SL" },
+  { pattern: /\b(bangladesh|bangladeshi|bpl)\b/i, code: "BAN" },
+  { pattern: /\b(west indies|windies|cpl)\b/i, code: "WI" },
+  { pattern: /\b(afghanistan|afghan)\b/i, code: "AFG" },
+  { pattern: /\b(ireland|irish)\b/i, code: "IRE" },
+  { pattern: /\b(zimbabwe)\b/i, code: "ZIM" }
+];
+var KNOWN_SEARCH_PLAYERS = [
+  ...Object.values(VERIFIED_PLAYERS).map((p) => ({ name: p.name, teamCode: p.teamCode })),
+  { name: "Babar Azam", teamCode: "PAK" },
+  { name: "Mohammad Rizwan", teamCode: "PAK" },
+  { name: "Shaheen Shah Afridi", teamCode: "PAK" },
+  { name: "Naseem Shah", teamCode: "PAK" },
+  { name: "Fakhar Zaman", teamCode: "PAK" },
+  { name: "Saim Ayub", teamCode: "PAK" },
+  { name: "Salman Ali Agha", teamCode: "PAK" },
+  { name: "Haris Rauf", teamCode: "PAK" },
+  { name: "Shadab Khan", teamCode: "PAK" },
+  { name: "Saud Shakeel", teamCode: "PAK" },
+  { name: "Shan Masood", teamCode: "PAK" },
+  { name: "Virat Kohli", teamCode: "IND" },
+  { name: "Rohit Sharma", teamCode: "IND" },
+  { name: "Jasprit Bumrah", teamCode: "IND" },
+  { name: "Shubman Gill", teamCode: "IND" },
+  { name: "Pat Cummins", teamCode: "AUS" },
+  { name: "Steve Smith", teamCode: "AUS" },
+  { name: "Travis Head", teamCode: "AUS" },
+  { name: "Mitchell Starc", teamCode: "AUS" },
+  { name: "Ben Stokes", teamCode: "ENG" },
+  { name: "Joe Root", teamCode: "ENG" },
+  { name: "Jos Buttler", teamCode: "ENG" },
+  { name: "Kane Williamson", teamCode: "NZ" },
+  { name: "Rashid Khan", teamCode: "AFG" },
+  { name: "Kagiso Rabada", teamCode: "SA" }
+];
+function normalizeTitleFingerprint(title) {
+  return title.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\b(the|a|an|in|on|at|for|to|of|and|with|vs|after|over|from)\b/g, " ").replace(/\s+/g, " ").trim().slice(0, 96);
+}
+function sanitizeHttpUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/^(https?:\/\/|\/)/i.test(trimmed)) {
+    return trimmed.slice(0, 2e3);
+  }
+  return "";
+}
+function classifyGeminiError(err) {
+  const rawMessage = typeof err === "string" ? err : typeof err?.message === "string" ? err.message : String(err || "Unknown Gemini API error");
+  let code = Number(err?.status || err?.code || 0);
+  let status = String(err?.statusText || "").toUpperCase();
+  let innerMessage = rawMessage;
+  let retryDelayMs = 0;
+  const trimmed = rawMessage.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      const errObj = parsed?.error || parsed;
+      if (typeof errObj?.code === "number") code = errObj.code;
+      if (typeof errObj?.status === "string") status = errObj.status.toUpperCase();
+      if (typeof errObj?.message === "string") innerMessage = errObj.message;
+      const details = Array.isArray(errObj?.details) ? errObj.details : [];
+      for (const d of details) {
+        if (typeof d?.retryDelay === "string") {
+          const secMatch = d.retryDelay.match(/(\d+(?:\.\d+)?)s/i);
+          if (secMatch) {
+            retryDelayMs = Math.max(retryDelayMs, Math.ceil(Number(secMatch[1]) * 1e3));
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  const lower = `${status} ${innerMessage}`.toLowerCase();
+  const isMissingKey = lower.includes("gemini_api_key is not set");
+  const isQuotaOrRateLimit = code === 429 || status === "RESOURCE_EXHAUSTED" || lower.includes("resource_exhausted") || lower.includes("exceeded your current quota") || lower.includes("rate limit") || lower.includes("rate-limit");
+  const isAuthOrKeyError = isMissingKey || code === 401 || code === 403 || status === "PERMISSION_DENIED" || lower.includes("api_key_invalid") || lower.includes("permission_denied") || lower.includes("api key not valid");
+  const isModelNotFound = code === 404 || status === "NOT_FOUND" || lower.includes("not_found");
+  const isTransient = !isQuotaOrRateLimit && !isAuthOrKeyError && !isModelNotFound && (code === 500 || code === 502 || code === 503 || code === 504 || lower.includes("unavailable") || lower.includes("timeout") || lower.includes("econnreset") || lower.includes("fetch failed"));
+  if (isQuotaOrRateLimit) {
+    return {
+      code: code || 429,
+      status: status || "RESOURCE_EXHAUSTED",
+      isQuotaOrRateLimit: true,
+      isAuthOrKeyError: false,
+      isModelNotFound: false,
+      isTransient: false,
+      retryAfterMs: Math.max(30 * 6e4, retryDelayMs),
+      userMessage: "Gemini API quota limit reached (429 RESOURCE_EXHAUSTED). Automatic AI news refresh is paused during cooldown. Check your rate limits or select a billing-enabled API key in Settings > Secrets."
+    };
+  }
+  if (isAuthOrKeyError) {
+    return {
+      code: code || 403,
+      status: status || "PERMISSION_DENIED",
+      isQuotaOrRateLimit: false,
+      isAuthOrKeyError: true,
+      isModelNotFound: false,
+      isTransient: false,
+      retryAfterMs: 30 * 6e4,
+      userMessage: "Gemini API key is missing, invalid, or lacks permission. Please verify or select an API key in Settings > Secrets."
+    };
+  }
+  if (isModelNotFound) {
+    return {
+      code: 404,
+      status: "NOT_FOUND",
+      isQuotaOrRateLimit: false,
+      isAuthOrKeyError: false,
+      isModelNotFound: true,
+      isTransient: false,
+      retryAfterMs: 30 * 6e4,
+      userMessage: "Configured Gemini model was not found (404 NOT_FOUND). Please verify the model name."
+    };
+  }
+  return {
+    code: code || 500,
+    status: status || "ERROR",
+    isQuotaOrRateLimit: false,
+    isAuthOrKeyError: false,
+    isModelNotFound: false,
+    isTransient,
+    retryAfterMs: 10 * 6e4,
+    userMessage: innerMessage.slice(0, 320) || "Failed to fetch verified sports news via Google Search."
+  };
+}
+function extractJsonFromModelText(raw) {
+  const cleaned = raw.trim();
+  if (!cleaned) return null;
+  const candidates = [];
+  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch?.[1]) {
+    candidates.push(fenceMatch[1].trim());
+  }
+  candidates.push(cleaned);
+  const firstBrace = cleaned.indexOf("{");
+  const lastBrace = cleaned.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidates.push(cleaned.slice(firstBrace, lastBrace + 1));
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && Array.isArray(parsed.bulletins)) {
+        return parsed;
+      }
+      if (Array.isArray(parsed)) {
+        return { bulletins: parsed };
+      }
+    } catch {
+    }
+  }
+  return null;
+}
+function getAiClient() {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY is not set on the server. AI Google Search & Urdu TTS require a valid Gemini API key.");
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build"
+      }
+    }
+  });
+}
+function detectTeamAndPlayer(headline, hintPlayer, hintTeamCode) {
+  const cleanHintPlayer = (hintPlayer || "").trim();
+  const cleanHintTeam = (hintTeamCode || "").trim().toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4);
+  let matchedPlayer;
+  if (cleanHintPlayer) {
+    matchedPlayer = KNOWN_SEARCH_PLAYERS.find(
+      (p) => p.name.toLowerCase() === cleanHintPlayer.toLowerCase() || cleanHintPlayer.toLowerCase().includes(p.name.toLowerCase()) || p.name.toLowerCase().includes(cleanHintPlayer.toLowerCase())
+    );
+    if (!matchedPlayer && cleanHintPlayer.length >= 4) {
+      matchedPlayer = {
+        name: cleanHintPlayer,
+        teamCode: cleanHintTeam || "CRX"
+      };
+    }
+  }
+  if (!matchedPlayer) {
+    const lowerHeadline = headline.toLowerCase();
+    matchedPlayer = KNOWN_SEARCH_PLAYERS.find((p) => lowerHeadline.includes(p.name.toLowerCase()));
+  }
+  let teamCode = cleanHintTeam || matchedPlayer?.teamCode || "";
+  if (!teamCode) {
+    for (const rule of TEAM_KEYWORD_PATTERNS) {
+      if (rule.pattern.test(headline)) {
+        teamCode = rule.code;
+        break;
+      }
+    }
+  }
+  let imageUrl = "";
+  if (matchedPlayer) {
+    const sp = new URLSearchParams();
+    sp.set("name", matchedPlayer.name);
+    if (teamCode) sp.set("team", teamCode);
+    imageUrl = `/api/player/photo?${sp.toString()}`;
+  } else if (teamCode && teamCode !== "CRX") {
+    imageUrl = `/api/team/flag/${encodeURIComponent(teamCode)}`;
+  }
+  return {
+    playerName: matchedPlayer?.name,
+    teamCode: teamCode || void 0,
+    imageUrl: imageUrl || void 0
+  };
+}
+var AiNewsStudioService = class {
+  constructor() {
+    this.data = {
+      config: structuredClone(DEFAULT_CONFIG2),
+      bulletins: [],
+      coveredHistory: [],
+      lastFetchedAt: 0,
+      lastError: null,
+      nextScheduledFetchAt: 0
+    };
+    this.isFetching = false;
+    this.consecutiveQuotaErrors = 0;
+    this.schedulerTimer = null;
+    this.listeners = /* @__PURE__ */ new Set();
+    this.initialized = false;
+    this.init();
+  }
+  async init() {
+    await this.loadFromDisk();
+    this.initialized = true;
+    this.startScheduler();
+    setTimeout(() => {
+      if (!this.data.config.enabled || this.isFetching) return;
+      const now = Date.now();
+      if (now < this.data.nextScheduledFetchAt) return;
+      if (this.data.bulletins.length === 0 || now >= this.data.nextScheduledFetchAt) {
+        this.refreshNewsNow({ triggerSource: "startup" }).catch(() => {
+        });
+      }
+    }, 4e3);
+  }
+  async loadFromDisk() {
+    try {
+      await fs8.mkdir(DATA_DIR6, { recursive: true });
+      await fs8.mkdir(AUDIO_CACHE_DIR, { recursive: true });
+      const raw = await fs8.readFile(STUDIO_STATE_FILE, "utf-8");
+      const parsed = JSON.parse(raw);
+      let normalizedError = typeof parsed.lastError === "string" ? parsed.lastError : null;
+      let shouldSaveNormalized = false;
+      if (normalizedError && normalizedError.trim().startsWith("{")) {
+        normalizedError = classifyGeminiError(normalizedError).userMessage;
+        shouldSaveNormalized = true;
+      }
+      this.data = {
+        config: this.mergeConfig(parsed.config),
+        bulletins: Array.isArray(parsed.bulletins) ? parsed.bulletins.slice(0, 12).map((b) => ({
+          ...b,
+          editorialCategory: normalizeEditorialCategory(
+            b.editorialCategory,
+            b.category,
+            b.englishHeadline,
+            b.isBreaking
+          )
+        })) : [],
+        coveredHistory: Array.isArray(parsed.coveredHistory) ? parsed.coveredHistory.slice(0, 80) : [],
+        lastFetchedAt: typeof parsed.lastFetchedAt === "number" ? parsed.lastFetchedAt : 0,
+        lastError: normalizedError,
+        nextScheduledFetchAt: typeof parsed.nextScheduledFetchAt === "number" ? parsed.nextScheduledFetchAt : 0
+      };
+      if (shouldSaveNormalized) {
+        await this.saveToDisk();
+      }
+    } catch {
+      this.data = {
+        config: structuredClone(DEFAULT_CONFIG2),
+        bulletins: [],
+        coveredHistory: [],
+        lastFetchedAt: 0,
+        lastError: null,
+        nextScheduledFetchAt: 0
+      };
+      await this.saveToDisk();
+    }
+  }
+  async saveToDisk() {
+    try {
+      await fs8.mkdir(DATA_DIR6, { recursive: true });
+      await fs8.writeFile(STUDIO_STATE_FILE, JSON.stringify(this.data, null, 2), "utf-8");
+    } catch (err) {
+      console.error("[AI-NEWS-STUDIO] Failed to save studio state to disk:", err);
+    }
+  }
+  mergeConfig(patch) {
+    const base = this.data?.config || DEFAULT_CONFIG2;
+    if (!patch || typeof patch !== "object") return structuredClone(base);
+    const anchorId = patch.anchorId === "male_pk" || patch.anchorId === "female_pk" || patch.anchorId === "custom" ? patch.anchorId : base.anchorId;
+    const voiceName = patch.voiceName && VALID_VOICE_IDS.has(patch.voiceName) ? patch.voiceName : base.voiceName;
+    const categories = Array.isArray(patch.categories) ? Array.from(new Set(patch.categories.filter((c) => VALID_CATEGORY_IDS.has(c)))) : base.categories;
+    const safeCategories = categories.length > 0 ? categories : base.categories;
+    const refreshIntervalMinutes = Number.isFinite(Number(patch.refreshIntervalMinutes)) ? Math.max(5, Math.min(180, Math.round(Number(patch.refreshIntervalMinutes)))) : base.refreshIntervalMinutes;
+    const bulletinDurationSec = Number.isFinite(Number(patch.bulletinDurationSec)) ? Math.max(10, Math.min(90, Math.round(Number(patch.bulletinDurationSec)))) : base.bulletinDurationSec;
+    const speechRate = Number.isFinite(Number(patch.speechRate)) ? Math.round(Math.max(0.75, Math.min(1.4, Number(patch.speechRate))) * 100) / 100 : base.speechRate;
+    const tickerSpeed = patch.tickerSpeed === "slow" || patch.tickerSpeed === "normal" || patch.tickerSpeed === "fast" ? patch.tickerSpeed : base.tickerSpeed;
+    const broadcastTickerMode = patch.broadcastTickerMode === "auto" || patch.broadcastTickerMode === "manual" || patch.broadcastTickerMode === "combined" ? patch.broadcastTickerMode : base.broadcastTickerMode || "auto";
+    const broadcastTickerManualText = typeof patch.broadcastTickerManualText === "string" ? patch.broadcastTickerManualText.trim().slice(0, 800) : base.broadcastTickerManualText || "";
+    const broadcastCategoryFilter = patch.broadcastCategoryFilter === "All" || typeof patch.broadcastCategoryFilter === "string" && VALID_EDITORIAL_CATEGORIES.has(patch.broadcastCategoryFilter) ? patch.broadcastCategoryFilter : base.broadcastCategoryFilter || "All";
+    return {
+      enabled: typeof patch.enabled === "boolean" ? patch.enabled : base.enabled,
+      autoSwitchOnNoMatch: typeof patch.autoSwitchOnNoMatch === "boolean" ? patch.autoSwitchOnNoMatch : base.autoSwitchOnNoMatch,
+      companyName: typeof patch.companyName === "string" && patch.companyName.trim() ? patch.companyName.trim().slice(0, 60) : base.companyName,
+      logoUrl: typeof patch.logoUrl === "string" ? sanitizeHttpUrl(patch.logoUrl) : base.logoUrl,
+      anchorId,
+      anchorName: typeof patch.anchorName === "string" && patch.anchorName.trim() ? patch.anchorName.trim().slice(0, 60) : anchorId === "female_pk" && base.anchorName === "Zain Tariq" ? "Ayesha Khan" : anchorId === "male_pk" && base.anchorName === "Ayesha Khan" ? "Zain Tariq" : base.anchorName,
+      anchorTitle: typeof patch.anchorTitle === "string" && patch.anchorTitle.trim() ? patch.anchorTitle.trim().slice(0, 80) : base.anchorTitle,
+      customAnchorImageUrl: typeof patch.customAnchorImageUrl === "string" ? sanitizeHttpUrl(patch.customAnchorImageUrl) : base.customAnchorImageUrl,
+      voiceName,
+      voiceStyle: typeof patch.voiceStyle === "string" && patch.voiceStyle.trim() ? patch.voiceStyle.trim().slice(0, 200) : base.voiceStyle,
+      speechRate,
+      autoSpeak: typeof patch.autoSpeak === "boolean" ? patch.autoSpeak : base.autoSpeak,
+      tickerSpeed,
+      broadcastTickerEnabled: typeof patch.broadcastTickerEnabled === "boolean" ? patch.broadcastTickerEnabled : base.broadcastTickerEnabled ?? true,
+      broadcastTickerMode,
+      broadcastTickerBreakingOnly: typeof patch.broadcastTickerBreakingOnly === "boolean" ? patch.broadcastTickerBreakingOnly : base.broadcastTickerBreakingOnly ?? true,
+      broadcastTickerManualText,
+      broadcastCategoryFilter,
+      refreshIntervalMinutes,
+      bulletinDurationSec,
+      categories: safeCategories,
+      showSourcesOnScreen: typeof patch.showSourcesOnScreen === "boolean" ? patch.showSourcesOnScreen : base.showSourcesOnScreen,
+      updatedAt: Date.now()
+    };
+  }
+  startScheduler() {
+    if (this.schedulerTimer) {
+      clearInterval(this.schedulerTimer);
+    }
+    this.schedulerTimer = setInterval(() => {
+      if (!this.initialized || !this.data.config.enabled || this.isFetching) return;
+      const now = Date.now();
+      if (now >= this.data.nextScheduledFetchAt) {
+        this.refreshNewsNow({ triggerSource: "scheduler" }).catch(() => {
+        });
+      }
+    }, 6e4);
+  }
+  emitState() {
+    const snapshot = this.getState();
+    for (const listener of this.listeners) {
+      try {
+        listener(snapshot);
+      } catch {
+      }
+    }
+  }
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  getState() {
+    return {
+      config: structuredClone(this.data.config),
+      bulletins: structuredClone(this.data.bulletins),
+      coveredHistoryCount: this.data.coveredHistory.length,
+      isFetching: this.isFetching,
+      lastFetchedAt: this.data.lastFetchedAt,
+      lastError: this.data.lastError,
+      nextScheduledFetchAt: this.data.nextScheduledFetchAt
+    };
+  }
+  async updateConfig(patch) {
+    const prevInterval = this.data.config.refreshIntervalMinutes;
+    this.data.config = this.mergeConfig(patch);
+    if (prevInterval !== this.data.config.refreshIntervalMinutes && this.data.lastFetchedAt > 0) {
+      this.data.nextScheduledFetchAt = this.data.lastFetchedAt + this.data.config.refreshIntervalMinutes * 6e4;
+    }
+    await this.saveToDisk();
+    this.emitState();
+    return this.getState();
+  }
+  async updateBulletin(bulletinId, patch) {
+    const cleanId = bulletinId.replace(/[^a-zA-Z0-9_-]/g, "");
+    const idx = this.data.bulletins.findIndex((b) => b.id === cleanId);
+    if (idx < 0) {
+      throw new Error("News bulletin not found.");
+    }
+    const existing = this.data.bulletins[idx];
+    const nextBreaking = typeof patch.isBreaking === "boolean" ? patch.isBreaking : existing.isBreaking;
+    const nextEditorial = patch.editorialCategory && VALID_EDITORIAL_CATEGORIES.has(patch.editorialCategory) ? patch.editorialCategory : existing.editorialCategory;
+    this.data.bulletins[idx] = {
+      ...existing,
+      editorialCategory: nextEditorial,
+      isBreaking: nextBreaking
+    };
+    await this.saveToDisk();
+    this.emitState();
+    return this.getState();
+  }
+  async deleteBulletin(bulletinId) {
+    const cleanId = bulletinId.replace(/[^a-zA-Z0-9_-]/g, "");
+    const before = this.data.bulletins.length;
+    this.data.bulletins = this.data.bulletins.filter((b) => b.id !== cleanId);
+    if (this.data.bulletins.length === before) {
+      throw new Error("News bulletin not found.");
+    }
+    await this.saveToDisk();
+    await this.cleanupOldAudioCache(new Set(this.data.bulletins.map((b) => b.id)));
+    this.emitState();
+    return this.getState();
+  }
+  async cleanupOldAudioCache(keepIds) {
+    try {
+      const files = await fs8.readdir(AUDIO_CACHE_DIR);
+      for (const file of files) {
+        const idPrefix = file.split("__")[0];
+        if (!keepIds.has(idPrefix)) {
+          await fs8.unlink(path8.join(AUDIO_CACHE_DIR, file)).catch(() => {
+          });
+        }
+      }
+    } catch {
+    }
+  }
+  async generateWithTransientRetry(fn) {
+    try {
+      return await fn();
+    } catch (err) {
+      const classified = classifyGeminiError(err);
+      if (classified.isTransient) {
+        await new Promise((resolve) => setTimeout(resolve, 2e3));
+        return await fn();
+      }
+      throw err;
+    }
+  }
+  async refreshNewsNow(options = {}) {
+    if (this.isFetching) {
+      return this.getState();
+    }
+    if (!options.force && Date.now() < this.data.nextScheduledFetchAt) {
+      return this.getState();
+    }
+    this.isFetching = true;
+    this.data.lastError = null;
+    this.emitState();
+    const intervalMs = Math.max(5, this.data.config.refreshIntervalMinutes) * 6e4;
+    try {
+      const ai = getAiClient();
+      const todayIso = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+      const selectedCats = this.data.config.categories.length > 0 ? this.data.config.categories : DEFAULT_CONFIG2.categories;
+      const catPromptList = selectedCats.map((c) => `- ${c}: ${CATEGORY_SEARCH_DESCRIPTIONS[c]}`).join("\n");
+      const recentHistorySnippet = this.data.coveredHistory.slice(0, 35).join("\n- ");
+      const groundedBroadcastPrompt = `Current date: ${todayIso}.
+You are the Senior Urdu Sports News Producer at "${this.data.config.companyName}".
+Search Google right now for the LATEST verified sports and cricket news from reliable sports journalism sources (e.g. ESPNcricinfo, BBC Sport, ICC Cricket, Dawn Sports, Geo Super, Cricbuzz, Wisden, Reuters Sports).
+
+Focus on these requested categories:
+${catPromptList}
+
+RECENTLY BROADCAST HEADLINES TO AVOID REPEATING (unless a major new verified update happened):
+${recentHistorySnippet ? `- ${recentHistorySnippet}` : "- None yet"}
+
+CRITICAL ACCURACY INSTRUCTIONS:
+- Report ONLY verified facts, actual match results, official squad/transfer announcements, verified injuries, confirmed schedules, and major sports headlines appearing in Google Search results.
+- NEVER fabricate or guess scores, quotes, dates, or events.
+
+TASK:
+Select up to 6 distinct, fresh, high-interest verified stories from your Google Search results and output a single valid JSON object inside a \`\`\`json code block matching this exact structure:
+{
+  "bulletins": [
+    {
+      "category": "one of [${selectedCats.join(", ")}]",
+      "editorialCategory": "one of ['Domestic', 'International', 'Transfers', 'ICC', 'Match Update', 'Injuries', 'Breaking', 'General']",
+      "isBreaking": false,
+      "englishHeadline": "Concise factual English headline (max 110 chars)",
+      "urduHeadline": "Crisp authentic Urdu news headline in Urdu script (max 140 chars)",
+      "urduScript": "Natural 2 to 4 sentence Pakistani TV sports anchor spoken script in clear Urdu script (never invent quotes or facts; story 1 may open with \u0646\u0627\u0638\u0631\u06CC\u0646\u060C ${this.data.config.companyName} \u06A9\u06D2 \u0646\u06CC\u0648\u0632 \u0628\u0644\u06CC\u0679\u0646 \u0645\u06CC\u06BA \u062E\u0648\u0634 \u0622\u0645\u062F\u06CC\u062F!)",
+      "urduSummaryPoints": ["Short Urdu bullet point 1", "Short Urdu bullet point 2"],
+      "tickerUrdu": "Single short punchy Urdu headline for bottom TV ticker",
+      "tickerEnglish": "Single short factual English headline for ticker",
+      "matchedPlayerName": "Full player name if centered on one cricketer, else empty string",
+      "matchedTeamCode": "Uppercase code (PAK, IND, AUS, ENG, NZ, SA, SL, BAN, WI, AFG) or empty string",
+      "publishedAt": "${todayIso}"
+    }
+  ]
+}
+Return ONLY valid JSON inside the \`\`\`json block.`;
+      const searchResponse = await this.generateWithTransientRetry(
+        () => ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: groundedBroadcastPrompt,
+          config: {
+            tools: [{ googleSearch: {} }]
+          }
+        })
+      );
+      const groundedText = (searchResponse.text || "").trim();
+      if (!groundedText) {
+        throw new Error("Google Search returned an empty briefing.");
+      }
+      const groundingChunks = searchResponse.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+      const extractedSources = [];
+      const seenUrls = /* @__PURE__ */ new Set();
+      for (const chunk of groundingChunks) {
+        const uri = chunk?.web?.uri;
+        if (!uri || !/^https?:\/\//i.test(uri) || seenUrls.has(uri)) continue;
+        seenUrls.add(uri);
+        let hostName = "";
+        try {
+          hostName = new URL(uri).hostname.replace(/^www\./, "");
+        } catch {
+        }
+        const rawTitle = (chunk?.web?.title || "").trim();
+        const name = rawTitle && rawTitle.length <= 60 ? rawTitle : hostName || "Verified Web Source";
+        extractedSources.push({ name, url: uri });
+      }
+      let parsed = extractJsonFromModelText(groundedText);
+      let rawItems = Array.isArray(parsed?.bulletins) ? parsed.bulletins : [];
+      if (rawItems.length === 0) {
+        const sourceListForPrompt = extractedSources.slice(0, 20).map((s, idx) => `[${idx}] ${s.name} (${s.url})`).join("\n");
+        const scriptPrompt = `You are the Senior Urdu Sports News Producer at "${this.data.config.companyName}".
+Convert this verified Google Search sports briefing from ${todayIso} into structured Urdu TV bulletins JSON without adding any unverified facts.
+
+VERIFIED SEARCH BRIEFING:
+${groundedText}
+
+VERIFIED GROUNDING SOURCES:
+${sourceListForPrompt || "[0] Verified Google Search Wire"}
+
+Categories allowed: ${selectedCats.join(", ")}`;
+        const scriptResponse = await this.generateWithTransientRetry(
+          () => ai.models.generateContent({
+            model: "gemini-3.1-flash-lite",
+            contents: scriptPrompt,
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  bulletins: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        category: { type: Type.STRING },
+                        editorialCategory: { type: Type.STRING },
+                        isBreaking: { type: Type.BOOLEAN },
+                        englishHeadline: { type: Type.STRING },
+                        urduHeadline: { type: Type.STRING },
+                        urduScript: { type: Type.STRING },
+                        urduSummaryPoints: {
+                          type: Type.ARRAY,
+                          items: { type: Type.STRING }
+                        },
+                        tickerUrdu: { type: Type.STRING },
+                        tickerEnglish: { type: Type.STRING },
+                        matchedPlayerName: { type: Type.STRING },
+                        matchedTeamCode: { type: Type.STRING },
+                        sourceIndices: {
+                          type: Type.ARRAY,
+                          items: { type: Type.INTEGER }
+                        },
+                        publishedAt: { type: Type.STRING }
+                      },
+                      required: [
+                        "category",
+                        "editorialCategory",
+                        "isBreaking",
+                        "englishHeadline",
+                        "urduHeadline",
+                        "urduScript",
+                        "urduSummaryPoints",
+                        "tickerUrdu",
+                        "tickerEnglish",
+                        "publishedAt"
+                      ]
+                    }
+                  }
+                },
+                required: ["bulletins"]
+              }
+            }
+          })
+        );
+        const rawJson = (scriptResponse.text || "").trim();
+        parsed = extractJsonFromModelText(rawJson);
+        rawItems = Array.isArray(parsed?.bulletins) ? parsed.bulletins : [];
+      }
+      if (rawItems.length === 0) {
+        throw new Error("AI Script Producer did not return any verified bulletins.");
+      }
+      const historySet = new Set(this.data.coveredHistory);
+      const freshBulletins = [];
+      const fallbackBulletins = [];
+      for (const item of rawItems) {
+        const englishHeadline = String(item.englishHeadline || "").trim().slice(0, 140);
+        const urduHeadline = String(item.urduHeadline || "").trim().slice(0, 180);
+        const urduScript = String(item.urduScript || "").trim().slice(0, 1400);
+        if (!englishHeadline || !urduHeadline || !urduScript) continue;
+        const catRaw = String(item.category || "").trim();
+        const category = VALID_CATEGORY_IDS.has(catRaw) ? catRaw : selectedCats[0] || "pakistan_cricket";
+        const catMeta = CATEGORY_MAP.get(category) || {
+          id: category,
+          label: "Sports Update",
+          urduLabel: "\u0627\u0633\u067E\u0648\u0631\u0679\u0633 \u0627\u067E\u0688\u06CC\u0679"
+        };
+        const srcIndices = Array.isArray(item.sourceIndices) ? item.sourceIndices.filter((n) => Number.isInteger(n) && n >= 0 && n < extractedSources.length) : [];
+        const sources = srcIndices.length > 0 ? srcIndices.slice(0, 3).map((idx) => extractedSources[idx]) : extractedSources.slice(0, 2);
+        const detection = detectTeamAndPlayer(
+          `${englishHeadline} ${item.matchedPlayerName || ""}`,
+          item.matchedPlayerName,
+          item.matchedTeamCode
+        );
+        const hash = crypto2.createHash("sha1").update(`${normalizeTitleFingerprint(englishHeadline)}_${Date.now()}`).digest("hex").slice(0, 12);
+        const editorialCategory = normalizeEditorialCategory(
+          item.editorialCategory,
+          category,
+          `${englishHeadline} ${item.tickerEnglish || ""}`,
+          Boolean(item.isBreaking)
+        );
+        const bulletin = {
+          id: `nb_${hash}`,
+          category,
+          editorialCategory,
+          categoryLabel: catMeta.label,
+          categoryUrdu: catMeta.urduLabel,
+          isBreaking: Boolean(item.isBreaking),
+          englishHeadline,
+          urduHeadline,
+          urduScript,
+          urduSummaryPoints: Array.isArray(item.urduSummaryPoints) ? item.urduSummaryPoints.filter((p) => typeof p === "string" && p.trim().length > 0).map((p) => p.trim().slice(0, 180)).slice(0, 3) : [],
+          tickerUrdu: String(item.tickerUrdu || urduHeadline).trim().slice(0, 200),
+          tickerEnglish: String(item.tickerEnglish || englishHeadline).trim().slice(0, 180),
+          matchedPlayerName: detection.playerName,
+          matchedTeamCode: detection.teamCode,
+          imageUrl: detection.imageUrl,
+          sources,
+          publishedAt: String(item.publishedAt || todayIso).trim().slice(0, 32),
+          createdAt: Date.now()
+        };
+        const fp = normalizeTitleFingerprint(englishHeadline);
+        if (!options.force && fp && historySet.has(fp)) {
+          fallbackBulletins.push(bulletin);
+        } else {
+          freshBulletins.push(bulletin);
+        }
+      }
+      const chosen = freshBulletins.length > 0 ? freshBulletins : fallbackBulletins;
+      if (chosen.length === 0) {
+        throw new Error("No valid bulletins could be constructed from grounded search.");
+      }
+      const updatedHistory = [...this.data.coveredHistory];
+      for (const b of chosen) {
+        const fp = normalizeTitleFingerprint(b.englishHeadline);
+        if (fp && !updatedHistory.includes(fp)) {
+          updatedHistory.unshift(fp);
+        }
+      }
+      this.consecutiveQuotaErrors = 0;
+      this.data.bulletins = chosen.slice(0, 8);
+      this.data.coveredHistory = updatedHistory.slice(0, 80);
+      this.data.lastFetchedAt = Date.now();
+      this.data.lastError = null;
+      this.data.nextScheduledFetchAt = Date.now() + intervalMs;
+      await this.saveToDisk();
+      await this.cleanupOldAudioCache(new Set(this.data.bulletins.map((b) => b.id)));
+      console.log(
+        `[AI-NEWS-STUDIO] Synced ${this.data.bulletins.length} grounded Urdu bulletins (${options.triggerSource || "manual"}) with ${extractedSources.length} verified sources.`
+      );
+    } catch (err) {
+      const classified = classifyGeminiError(err);
+      this.data.lastError = classified.userMessage;
+      if (classified.isQuotaOrRateLimit || classified.isAuthOrKeyError || classified.isModelNotFound) {
+        this.consecutiveQuotaErrors += 1;
+        const backoffFactor = Math.pow(2, Math.min(this.consecutiveQuotaErrors - 1, 2));
+        const cooldownMs = Math.min(120 * 6e4, classified.retryAfterMs * backoffFactor);
+        this.data.nextScheduledFetchAt = Date.now() + cooldownMs;
+        console.warn(`[AI-NEWS-STUDIO] News refresh paused (${classified.status}): ${classified.userMessage}`);
+      } else {
+        this.data.nextScheduledFetchAt = Date.now() + Math.max(intervalMs, 10 * 6e4);
+        console.warn(`[AI-NEWS-STUDIO] News refresh deferred: ${classified.userMessage}`);
+      }
+      await this.saveToDisk();
+    } finally {
+      this.isFetching = false;
+      this.emitState();
+    }
+    return this.getState();
+  }
+  async synthesizeBulletinWav(bulletinId, requestedVoice) {
+    const cleanId = bulletinId.replace(/[^a-zA-Z0-9_-]/g, "");
+    const bulletin = this.data.bulletins.find((b) => b.id === cleanId);
+    if (!bulletin) {
+      throw new Error("News bulletin not found.");
+    }
+    const voiceName = requestedVoice && VALID_VOICE_IDS.has(requestedVoice) ? requestedVoice : this.data.config.voiceName;
+    const cachePath = path8.join(AUDIO_CACHE_DIR, `${cleanId}__${voiceName}.wav`);
+    if (fsSync3.existsSync(cachePath)) {
+      return fs8.readFile(cachePath);
+    }
+    const wavBuffer = await this.generateUrduTtsWav(
+      bulletin.urduScript,
+      voiceName,
+      this.data.config.voiceStyle
+    );
+    await fs8.mkdir(AUDIO_CACHE_DIR, { recursive: true });
+    await fs8.writeFile(cachePath, wavBuffer);
+    return wavBuffer;
+  }
+  async synthesizeSampleVoiceWav(voiceNameInput, anchorNameInput) {
+    const voiceName = voiceNameInput && VALID_VOICE_IDS.has(voiceNameInput) ? voiceNameInput : this.data.config.voiceName;
+    const anchor = (anchorNameInput || this.data.config.anchorName || "Zain Tariq").trim();
+    const company = this.data.config.companyName || "DATA VAULT SPORTS HD";
+    const sampleText = `\u0627\u0644\u0633\u0644\u0627\u0645 \u0639\u0644\u06CC\u06A9\u0645 \u0646\u0627\u0638\u0631\u06CC\u0646\u060C \u0645\u06CC\u06BA \u06C1\u0648\u06BA ${anchor} \u0627\u0648\u0631 \u0622\u067E \u062F\u06CC\u06A9\u06BE \u0631\u06C1\u06D2 \u06C1\u06CC\u06BA ${company}\u06D4 \u062A\u0627\u0632\u06C1 \u062A\u0631\u06CC\u0646 \u06A9\u0631\u06A9\u0679 \u0627\u0648\u0631 \u0627\u0633\u067E\u0648\u0631\u0679\u0633 \u062E\u0628\u0631\u0648\u06BA \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u06C1\u0645 \u0622\u067E \u06A9\u06D2 \u0633\u0627\u062A\u06BE \u0645\u0648\u062C\u0648\u062F \u06C1\u06CC\u06BA\u06D4`;
+    return this.generateUrduTtsWav(sampleText, voiceName, this.data.config.voiceStyle);
+  }
+  async generateUrduTtsWav(urduText, voiceName, styleDescription) {
+    try {
+      const ai = getAiClient();
+      const response = await this.generateWithTransientRetry(
+        () => ai.models.generateContent({
+          model: "gemini-3.8-flash-lite-tts",
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: urduText,
+                  speechMetadata: {
+                    style: styleDescription || "Authoritative, natural, clear Pakistani Urdu television sports news presenter"
+                  }
+                }
+              ]
+            }
+          ],
+          config: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName
+                }
+              }
+            }
+          }
+        })
+      );
+      const parts = response.candidates?.[0]?.content?.parts || [];
+      const audioPart = parts.find((p) => p?.inlineData?.data);
+      const b64 = audioPart?.inlineData?.data;
+      if (!b64) {
+        throw new Error("Gemini TTS did not return audio bytes.");
+      }
+      return Buffer.from(b64, "base64");
+    } catch (err) {
+      const classified = classifyGeminiError(err);
+      throw new Error(classified.userMessage);
+    }
+  }
+};
+var aiNewsStudioService = new AiNewsStudioService();
+
+// src/utils/adsense.ts
+function normalizePublisherId(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const match = trimmed.match(/(?:ca-)?pub-(\d{10,20})/i);
+  if (match) {
+    return `ca-pub-${match[1]}`;
+  }
+  if (/^\d{14,20}$/.test(trimmed)) {
+    return `ca-pub-${trimmed}`;
+  }
+  return trimmed;
+}
+function toAdsTxtPublisherRecord(publisherId) {
+  const normalized = normalizePublisherId(publisherId);
+  const match = normalized.match(/^ca-(pub-\d{10,20})$/i);
+  if (!match) return "";
+  return `google.com, ${match[1].toLowerCase()}, DIRECT, f08c47fec0942fa0`;
+}
+function buildAdsTxtContent(publisherId, customLines) {
+  const lines = [];
+  const googleLine = toAdsTxtPublisherRecord(publisherId);
+  if (googleLine) {
+    lines.push(googleLine);
+  }
+  if (customLines && customLines.trim()) {
+    const extra = customLines.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0 && l !== googleLine);
+    lines.push(...extra);
+  }
+  if (lines.length === 0) {
+    return "# Google AdSense ads.txt - Configure your ca-pub Publisher ID in Studio Admin -> AdSense & Ads.\n";
+  }
+  return `${lines.join("\n")}
+`;
+}
+
 // server.ts
 process.on("uncaughtException", (err) => {
   console.error("[UNCAUGHT EXCEPTION]", err);
@@ -6133,23 +9134,23 @@ process.on("unhandledRejection", (reason) => {
   console.error("[UNHANDLED REJECTION]", reason);
 });
 try {
-  dotenv.config({ quiet: true });
+  dotenv2.config({ quiet: true });
 } catch {
 }
 if (!process.env.ADMIN_PIN) {
   try {
-    dotenv.config({ path: path5.resolve(process.cwd(), ".env.production"), quiet: true });
+    dotenv2.config({ path: path9.resolve(process.cwd(), ".env.production"), quiet: true });
   } catch {
   }
 }
 if (!process.env.ADMIN_PIN) {
   try {
-    dotenv.config({ path: path5.resolve(process.cwd(), ".env.local"), quiet: true });
+    dotenv2.config({ path: path9.resolve(process.cwd(), ".env.local"), quiet: true });
   } catch {
   }
 }
 var __filename = fileURLToPath(import.meta.url);
-var __dirname = path5.dirname(__filename);
+var __dirname = path9.dirname(__filename);
 function resolvePort() {
   const portArgIndex = process.argv.indexOf("--port") !== -1 ? process.argv.indexOf("--port") : process.argv.indexOf("-p");
   if (portArgIndex !== -1 && process.argv[portArgIndex + 1]) {
@@ -6167,25 +9168,32 @@ function resolvePort() {
 }
 var app = express();
 var PORT = resolvePort();
-app.use(express.json());
+app.use(express.json({ limit: "6mb" }));
 app.get("/firebase-messaging-sw.js", async (_req, res) => {
   res.setHeader("Content-Type", "application/javascript; charset=utf-8");
   res.setHeader("Service-Worker-Allowed", "/");
   res.setHeader("Cache-Control", "no-cache");
-  const pubPath = path5.resolve(__dirname, "public", "firebase-messaging-sw.js");
-  const distSwPath = path5.resolve(__dirname, "dist", "firebase-messaging-sw.js");
+  const pubPath = path9.resolve(__dirname, "public", "firebase-messaging-sw.js");
+  const distSwPath = path9.resolve(__dirname, "dist", "firebase-messaging-sw.js");
   try {
-    const content = await fs5.readFile(pubPath, "utf-8");
+    const content = await fs9.readFile(pubPath, "utf-8");
     return res.send(content);
   } catch {
     return res.sendFile(distSwPath);
   }
 });
-app.use(express.static(path5.resolve(__dirname, "public")));
+app.use(express.static(path9.resolve(__dirname, "public")));
 app.use((req, res, next) => {
   res.header("Access-Control-Allow-Origin", "*");
-  res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization, x-admin-pin");
-  res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+  res.header(
+    "Access-Control-Allow-Headers",
+    "Origin, X-Requested-With, Content-Type, Accept, Authorization, Range, x-admin-pin, x-file-name"
+  );
+  res.header("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, DELETE, OPTIONS");
+  res.header(
+    "Access-Control-Expose-Headers",
+    "Accept-Ranges, Content-Range, Content-Length, Content-Type"
+  );
   if (req.method === "OPTIONS") {
     return res.sendStatus(200);
   }
@@ -6197,9 +9205,9 @@ function getEffectiveAdminPin() {
     return { pin: envPin, source: "env" };
   }
   try {
-    const pinFile = path5.resolve(process.cwd(), "data", "admin-pin.key");
-    if (fsSync2.existsSync(pinFile)) {
-      const filePin = fsSync2.readFileSync(pinFile, "utf-8").trim();
+    const pinFile = path9.resolve(process.cwd(), "data", "admin-pin.key");
+    if (fsSync4.existsSync(pinFile)) {
+      const filePin = fsSync4.readFileSync(pinFile, "utf-8").trim();
       if (filePin.length > 0) {
         return { pin: filePin, source: "file" };
       }
@@ -6241,21 +9249,148 @@ app.get("/api/match/stream", (req, res) => {
   res.setHeader("Connection", "keep-alive");
   res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders();
+  const sid = typeof req.query.sid === "string" ? req.query.sid.trim() : "";
+  const initialView = typeof req.query.view === "string" ? req.query.view.trim() : "broadcast";
   res.write(`data: ${JSON.stringify({ type: "connected", serverTime: Date.now() })}
+
+`);
+  if (sid) {
+    viewerTracker.registerPing(sid, initialView);
+  }
+  res.write(`event: viewers
+data: ${JSON.stringify(viewerTracker.getStats())}
 
 `);
   const heartbeatTimer = setInterval(() => {
     res.write(": heartbeat\n\n");
+    if (sid) {
+      viewerTracker.registerPing(sid, initialView);
+    }
   }, 25e3);
   const unsubscribe = crexService.subscribeSSE((data) => {
     res.write(`data: ${data}
 
 `);
   });
+  const unsubscribeMonetization = monetizationService.subscribe((monetization) => {
+    res.write(`event: monetization
+data: ${JSON.stringify(monetization)}
+
+`);
+  });
+  const unsubscribeViewers = viewerTracker.subscribe((stats) => {
+    res.write(`event: viewers
+data: ${JSON.stringify(stats)}
+
+`);
+  });
+  const unsubscribeAiNews = aiNewsStudioService.subscribe((studioState) => {
+    res.write(`event: ai_news_studio
+data: ${JSON.stringify(studioState)}
+
+`);
+  });
   req.on("close", () => {
     clearInterval(heartbeatTimer);
     unsubscribe();
+    unsubscribeMonetization();
+    unsubscribeViewers();
+    unsubscribeAiNews();
+    if (sid) {
+      viewerTracker.markOffline(sid);
+    }
   });
+});
+app.post("/api/viewers/ping", (req, res) => {
+  const { sessionId, view, leaving } = req.body || {};
+  if (!sessionId || typeof sessionId !== "string") {
+    return res.status(400).json({ error: "sessionId is required" });
+  }
+  const stats = leaving ? viewerTracker.markOffline(sessionId) : viewerTracker.registerPing(sessionId, view);
+  return res.json({ success: true, total: stats.total });
+});
+app.get("/api/admin/viewers", requireAdmin, (_req, res) => {
+  return res.json({
+    success: true,
+    stats: viewerTracker.getStats(),
+    serverTime: Date.now()
+  });
+});
+app.get("/api/monetization", (_req, res) => {
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  return res.json({
+    success: true,
+    config: monetizationService.getConfig(),
+    serverTime: Date.now()
+  });
+});
+app.get("/ads.txt", (_req, res) => {
+  const cfg = monetizationService.getConfig();
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  return res.send(buildAdsTxtContent(cfg.adsensePublisherId, cfg.adsTxtCustomLines));
+});
+app.get("/api/news", (_req, res) => {
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  return res.json({
+    success: true,
+    news: cricketNewsService.getAdminNews(),
+    settings: cricketNewsService.getSettings(),
+    serverTime: Date.now()
+  });
+});
+app.get("/api/news/cricket-feed", async (_req, res) => {
+  try {
+    const settings = cricketNewsService.getSettings();
+    if (!settings.autoSyncEnabled) {
+      return res.json({
+        success: true,
+        enabled: false,
+        settings,
+        items: [],
+        serverTime: Date.now()
+      });
+    }
+    const items = await cricketNewsService.fetchCricketNewsFeed({
+      source: settings.source,
+      query: settings.query,
+      limit: settings.maxItems,
+      preferPlayerImage: settings.preferPlayerImage
+    });
+    res.setHeader("Cache-Control", "public, max-age=120");
+    return res.json({
+      success: true,
+      enabled: true,
+      settings,
+      items,
+      serverTime: Date.now()
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err?.message || "Failed to fetch cricket news feed", items: [] });
+  }
+});
+app.get("/api/news-studio/state", (_req, res) => {
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  return res.json({
+    success: true,
+    state: aiNewsStudioService.getState(),
+    serverTime: Date.now()
+  });
+});
+app.get("/api/news-studio/audio/:bulletinId", async (req, res) => {
+  try {
+    const bulletinId = String(req.params.bulletinId || "").trim();
+    const voice = typeof req.query.voice === "string" ? req.query.voice.trim() : void 0;
+    const wavBuffer = await aiNewsStudioService.synthesizeBulletinWav(bulletinId, voice);
+    res.setHeader("Content-Type", "audio/wav");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.send(wavBuffer);
+  } catch (err) {
+    return res.status(503).json({
+      success: false,
+      error: err?.message || "Failed to synthesize Urdu anchor audio"
+    });
+  }
 });
 app.get("/api/config", (req, res) => {
   res.setHeader("Cache-Control", "no-cache, no-store");
@@ -6276,6 +9411,23 @@ app.get("/api/config", (req, res) => {
 });
 app.get("/api/team/flag/:teamCode", handleTeamFlag);
 app.get("/api/player/photo", handlePlayerPhoto);
+var PLAYER_UPLOADS_DIR = path9.resolve(process.cwd(), "data", "player-uploads");
+try {
+  fsSync4.mkdirSync(PLAYER_UPLOADS_DIR, { recursive: true });
+} catch {
+}
+app.get("/api/player/uploaded/:filename", async (req, res) => {
+  const safeName = path9.basename(req.params.filename || "").replace(/[^a-zA-Z0-9._-]/g, "");
+  if (!safeName) {
+    return res.status(400).json({ error: "Invalid filename" });
+  }
+  const filePath = path9.join(PLAYER_UPLOADS_DIR, safeName);
+  if (!fsSync4.existsSync(filePath)) {
+    return res.status(404).json({ error: "Photo not found" });
+  }
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  return res.sendFile(filePath);
+});
 app.get("/api/player/stats", handlePlayerStats);
 app.get("/api/player/image/:playerId", (req, res) => {
   const playerId = req.params.playerId;
@@ -6332,6 +9484,20 @@ app.get("/api/match/commentary", (req, res) => {
     });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message || "Failed to fetch commentary feed" });
+  }
+});
+app.get("/api/match/highlights", (req, res) => {
+  try {
+    const limit = parseInt(req.query.limit, 10) || 30;
+    const highlights = crexService.getMatchHighlights(limit);
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    return res.json({
+      success: true,
+      ...highlights,
+      serverTime: Date.now()
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message || "Failed to fetch match highlights" });
   }
 });
 app.get("/api/system/status", (_req, res) => {
@@ -6542,6 +9708,43 @@ app.post("/api/admin/match/auto-sync", requireAdmin, (req, res) => {
   crexService.setAutoSync(Boolean(enabled));
   return res.json({ success: true, isAutoSyncEnabled: Boolean(enabled) });
 });
+app.post("/api/admin/match/data-source", requireAdmin, async (req, res) => {
+  try {
+    const mode = req.body?.mode === "manual" ? "manual" : "auto";
+    const config = await crexService.setDataSourceMode(mode);
+    const active = crexService.getActiveMatch();
+    return res.json({ success: true, config, matchState: active.matchState });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Failed to change data source mode" });
+  }
+});
+app.post("/api/admin/match/sync-now", requireAdmin, async (_req, res) => {
+  try {
+    const result = await crexService.tryAutoSyncOnce();
+    const active = crexService.getActiveMatch();
+    return res.json({
+      success: result.success,
+      error: result.error,
+      config: active.config,
+      matchState: active.matchState
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Sync attempt failed" });
+  }
+});
+app.post("/api/admin/match/record-ball", requireAdmin, async (req, res) => {
+  try {
+    const outcome = String(req.body?.outcome || "").trim();
+    const allowed = ["0", "1", "2", "3", "4", "6", "W", "wd", "nb"];
+    if (!allowed.includes(outcome)) {
+      return res.status(400).json({ error: "Invalid ball outcome. Allowed: 0,1,2,3,4,6,W,wd,nb" });
+    }
+    const matchState = await crexService.recordManualBall(outcome);
+    return res.json({ success: true, matchState });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Failed to record delivery" });
+  }
+});
 app.get("/api/triggers", (_req, res) => {
   const triggers = crexService.getTriggers();
   res.json({ success: true, triggers });
@@ -6570,9 +9773,1327 @@ app.post("/api/admin/triggers/broadcast", requireAdmin, async (req, res) => {
     return res.status(500).json({ error: err.message || "Failed to broadcast" });
   }
 });
+app.post("/api/admin/monetization", requireAdmin, async (req, res) => {
+  try {
+    const { config } = req.body;
+    if (!config || typeof config !== "object") {
+      return res.status(400).json({ error: "config object is required" });
+    }
+    const updated = await monetizationService.updateConfig(config);
+    return res.json({ success: true, config: updated });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Failed to update monetization config" });
+  }
+});
+app.get("/api/admin/cricket-news/feed", requireAdmin, async (req, res) => {
+  try {
+    const sourceRaw = typeof req.query.source === "string" ? req.query.source : void 0;
+    const source = sourceRaw === "all" || sourceRaw === "espncricinfo" || sourceRaw === "bbc" || sourceRaw === "googlenews" ? sourceRaw : void 0;
+    const query = typeof req.query.query === "string" ? req.query.query : void 0;
+    const limit = typeof req.query.limit === "string" ? parseInt(req.query.limit, 10) : 10;
+    const preferPlayerImage = typeof req.query.preferPlayerImage === "string" ? req.query.preferPlayerImage !== "false" : void 0;
+    const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+    const items = await cricketNewsService.fetchCricketNewsFeed({
+      source,
+      query,
+      limit: Number.isFinite(limit) ? limit : 10,
+      preferPlayerImage,
+      forceRefresh
+    });
+    return res.json({
+      success: true,
+      items,
+      settings: cricketNewsService.getSettings(),
+      serverTime: Date.now()
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || "Failed to fetch cricket news" });
+  }
+});
+app.post("/api/admin/cricket-news/settings", requireAdmin, async (req, res) => {
+  try {
+    const updated = await cricketNewsService.updateSettings(req.body || {});
+    return res.json({ success: true, settings: updated });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || "Failed to save cricket news settings" });
+  }
+});
+app.post("/api/admin/news", requireAdmin, async (req, res) => {
+  try {
+    const item = req.body?.item;
+    if (!item || typeof item !== "object" || !item.title || !item.description) {
+      return res.status(400).json({ error: "Valid news item with title and description is required" });
+    }
+    const list = await cricketNewsService.upsertAdminNews(item);
+    return res.json({ success: true, news: list });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || "Failed to save news item" });
+  }
+});
+app.delete("/api/admin/news/:id", requireAdmin, async (req, res) => {
+  try {
+    const id = String(req.params.id || "").trim();
+    if (!id) {
+      return res.status(400).json({ error: "News id is required" });
+    }
+    const list = await cricketNewsService.deleteAdminNews(id);
+    return res.json({ success: true, news: list });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || "Failed to delete news item" });
+  }
+});
+app.post("/api/admin/news-studio/config", requireAdmin, async (req, res) => {
+  try {
+    const patch = req.body?.config && typeof req.body.config === "object" ? req.body.config : req.body;
+    const state = await aiNewsStudioService.updateConfig(patch || {});
+    return res.json({ success: true, state });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || "Failed to update AI News Studio configuration" });
+  }
+});
+app.post("/api/admin/news-studio/refresh", requireAdmin, async (req, res) => {
+  try {
+    const force = req.body?.force !== false;
+    const state = await aiNewsStudioService.refreshNewsNow({ force, triggerSource: "admin_manual" });
+    return res.json({ success: true, state });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || "Failed to refresh AI News Studio bulletins" });
+  }
+});
+app.post("/api/admin/news-studio/preview-voice", requireAdmin, async (req, res) => {
+  try {
+    const { voiceName, anchorName } = req.body || {};
+    const wavBuffer = await aiNewsStudioService.synthesizeSampleVoiceWav(voiceName, anchorName);
+    res.setHeader("Content-Type", "audio/wav");
+    res.setHeader("Cache-Control", "no-store");
+    return res.send(wavBuffer);
+  } catch (err) {
+    return res.status(503).json({ error: err?.message || "Failed to synthesize voice preview" });
+  }
+});
+app.patch("/api/admin/news-studio/bulletins/:id", requireAdmin, async (req, res) => {
+  try {
+    const id = String(req.params.id || "").trim();
+    if (!id) {
+      return res.status(400).json({ error: "Bulletin id is required" });
+    }
+    const { editorialCategory, isBreaking } = req.body || {};
+    const state = await aiNewsStudioService.updateBulletin(id, {
+      editorialCategory,
+      isBreaking
+    });
+    return res.json({ success: true, state });
+  } catch (err) {
+    return res.status(400).json({ error: err?.message || "Failed to update bulletin" });
+  }
+});
+app.delete("/api/admin/news-studio/bulletins/:id", requireAdmin, async (req, res) => {
+  try {
+    const id = String(req.params.id || "").trim();
+    if (!id) {
+      return res.status(400).json({ error: "Bulletin id is required" });
+    }
+    const state = await aiNewsStudioService.deleteBulletin(id);
+    return res.json({ success: true, state });
+  } catch (err) {
+    return res.status(400).json({ error: err?.message || "Failed to delete bulletin" });
+  }
+});
+async function saveUploadedImageDataUrl(imageDataUrl, prefix) {
+  const match = imageDataUrl.match(/^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,([A-Za-z0-9+/=]+)$/i);
+  if (!match) {
+    throw new Error("Unsupported image format. Use PNG, JPG, WEBP, GIF, or SVG.");
+  }
+  const rawExt = match[1].toLowerCase();
+  const ext = rawExt === "jpeg" ? "jpg" : rawExt === "svg+xml" ? "svg" : rawExt;
+  const buffer = Buffer.from(match[2], "base64");
+  if (buffer.length > 5 * 1024 * 1024) {
+    throw new Error("Image size must be under 5MB");
+  }
+  await fs9.mkdir(PLAYER_UPLOADS_DIR, { recursive: true });
+  const cleanSlug = (prefix || "asset").toLowerCase().replace(/[^a-z0-9]/g, "_").slice(0, 28) || "asset";
+  const filename = `${cleanSlug}_${Date.now()}.${ext}`;
+  await fs9.writeFile(path9.join(PLAYER_UPLOADS_DIR, filename), buffer);
+  return `/api/player/uploaded/${filename}`;
+}
+app.get("/api/media/custom", (_req, res) => {
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  return res.json({
+    success: true,
+    ...crexService.getAllCustomMedia()
+  });
+});
+app.post("/api/admin/player/photo", requireAdmin, async (req, res) => {
+  try {
+    const { role, imageUrl, imageDataUrl, playerName, teamCode } = req.body || {};
+    if (role !== "striker" && role !== "nonStriker" && role !== "bowler" && role !== "player") {
+      return res.status(400).json({ error: "role must be striker, nonStriker, bowler, or player" });
+    }
+    let finalUrl = typeof imageUrl === "string" ? imageUrl.trim() : "";
+    if (typeof imageDataUrl === "string" && imageDataUrl.startsWith("data:image/")) {
+      finalUrl = await saveUploadedImageDataUrl(imageDataUrl, playerName || role);
+    }
+    const matchState = await crexService.setCustomPlayerPhoto(role, finalUrl, playerName, teamCode);
+    return res.json({ success: true, imageUrl: finalUrl, matchState });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Failed to save player photo" });
+  }
+});
+app.post("/api/admin/team/flag", requireAdmin, async (req, res) => {
+  try {
+    const { teamCode, teamName, role, imageUrl, imageDataUrl } = req.body || {};
+    let finalUrl = typeof imageUrl === "string" ? imageUrl.trim() : "";
+    if (typeof imageDataUrl === "string" && imageDataUrl.startsWith("data:image/")) {
+      finalUrl = await saveUploadedImageDataUrl(imageDataUrl, `flag_${teamCode || teamName || role || "team"}`);
+    }
+    const matchState = await crexService.setCustomTeamFlag(teamCode || "", finalUrl, teamName, role);
+    return res.json({ success: true, imageUrl: finalUrl, matchState });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Failed to save team flag/logo" });
+  }
+});
+app.post("/api/admin/media/upload", requireAdmin, async (req, res) => {
+  try {
+    const { imageDataUrl, prefix } = req.body || {};
+    if (typeof imageDataUrl !== "string" || !imageDataUrl.startsWith("data:image/")) {
+      return res.status(400).json({ error: "Valid base64 imageDataUrl is required" });
+    }
+    const finalUrl = await saveUploadedImageDataUrl(imageDataUrl, prefix || "sponsor");
+    return res.json({ success: true, imageUrl: finalUrl });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Failed to upload image" });
+  }
+});
+var TV_MEDIA_DIR = path9.resolve(process.cwd(), "data", "tv-media");
+try {
+  fsSync4.mkdirSync(TV_MEDIA_DIR, { recursive: true });
+} catch {
+}
+var TV_MEDIA_MIME_BY_EXT = {
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".ogg": "video/ogg",
+  ".ogv": "video/ogg",
+  ".mov": "video/quicktime",
+  ".m4v": "video/mp4",
+  ".mkv": "video/x-matroska",
+  ".3gp": "video/3gpp",
+  ".avi": "video/x-msvideo",
+  ".ts": "video/mp2t",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml"
+};
+var execFileAsync = promisify(execFile);
+var TV_MEDIA_RANGE_CHUNK_BYTES = 8 * 1024 * 1024;
+var TV_MEDIA_DIRECT_RANGE_LIMIT = 16 * 1024 * 1024;
+var TV_MEDIA_OPTIMIZE_MAX_BYTES = 24 * 1024 * 1024;
+var TV_MEDIA_VIDEO_EXTS = /* @__PURE__ */ new Set(["mp4", "m4v", "mov", "mkv", "3gp", "avi", "ts", "webm", "ogg", "ogv"]);
+async function doesMp4NeedFaststart(filePath) {
+  let fh = null;
+  try {
+    const stat = await fs9.stat(filePath);
+    if (stat.size < 16) return false;
+    fh = await fs9.open(filePath, "r");
+    const hdr = Buffer.alloc(16);
+    let offset = 0;
+    let mdatOffset = -1;
+    let moovOffset = -1;
+    let boxesScanned = 0;
+    while (offset + 8 <= stat.size && boxesScanned < 64) {
+      const { bytesRead } = await fh.read(hdr, 0, 16, offset);
+      if (bytesRead < 8) break;
+      const size32 = hdr.readUInt32BE(0);
+      const boxType = hdr.toString("ascii", 4, 8);
+      let boxSize = size32;
+      if (size32 === 1) {
+        if (bytesRead < 16) break;
+        const hi = hdr.readUInt32BE(8);
+        const lo = hdr.readUInt32BE(12);
+        boxSize = hi * 4294967296 + lo;
+      } else if (size32 === 0) {
+        boxSize = stat.size - offset;
+      }
+      if (!Number.isFinite(boxSize) || boxSize < 8) break;
+      if (boxType === "mdat" && mdatOffset === -1) mdatOffset = offset;
+      if (boxType === "moov" && moovOffset === -1) moovOffset = offset;
+      if (mdatOffset !== -1 && moovOffset !== -1) break;
+      offset += boxSize;
+      boxesScanned += 1;
+    }
+    return moovOffset !== -1 && mdatOffset !== -1 && moovOffset > mdatOffset;
+  } catch {
+    return false;
+  } finally {
+    if (fh) await fh.close().catch(() => {
+    });
+  }
+}
+async function probeTvVideoStream(filePath) {
+  try {
+    const { stdout } = await execFileAsync(
+      "ffprobe",
+      ["-v", "quiet", "-print_format", "json", "-show_streams", filePath],
+      { timeout: 15e3, maxBuffer: 2 * 1024 * 1024 }
+    );
+    const parsed = JSON.parse(stdout || "{}");
+    const streams = Array.isArray(parsed?.streams) ? parsed.streams : [];
+    const video = streams.find((s) => s?.codec_type === "video");
+    const audio = streams.find((s) => s?.codec_type === "audio");
+    return {
+      videoCodec: String(video?.codec_name || "").toLowerCase(),
+      pixFmt: String(video?.pix_fmt || "").toLowerCase(),
+      audioCodec: String(audio?.codec_name || "").toLowerCase()
+    };
+  } catch {
+    return null;
+  }
+}
+async function optimizeTvMediaVideo(filePath, ext) {
+  const cleanExt = ext.toLowerCase();
+  if (!TV_MEDIA_VIDEO_EXTS.has(cleanExt)) {
+    return { finalPath: filePath, finalExt: cleanExt, optimized: false };
+  }
+  let stat;
+  try {
+    stat = fsSync4.statSync(filePath);
+  } catch {
+    return { finalPath: filePath, finalExt: cleanExt, optimized: false };
+  }
+  const probe = await probeTvVideoStream(filePath);
+  const isMp4Container = cleanExt === "mp4" || cleanExt === "m4v";
+  const isBrowserWebmOrOgg = cleanExt === "webm" && (!probe || ["vp8", "vp9", "av1"].includes(probe.videoCodec)) || (cleanExt === "ogg" || cleanExt === "ogv") && (!probe || probe.videoCodec === "theora");
+  if (isBrowserWebmOrOgg && stat.size <= TV_MEDIA_OPTIMIZE_MAX_BYTES) {
+    return { finalPath: filePath, finalExt: cleanExt, optimized: false };
+  }
+  const isH264Safe = probe !== null && probe.videoCodec === "h264" && (!probe.pixFmt || probe.pixFmt === "yuv420p") && (!probe.audioCodec || probe.audioCodec === "aac" || probe.audioCodec === "mp3");
+  const needsTranscode = !isMp4Container || !isH264Safe || stat.size > TV_MEDIA_OPTIMIZE_MAX_BYTES;
+  const needsFaststartOnly = !needsTranscode && isMp4Container && await doesMp4NeedFaststart(filePath);
+  if (!needsTranscode && !needsFaststartOnly) {
+    return { finalPath: filePath, finalExt: cleanExt, optimized: false };
+  }
+  await fs9.mkdir(TV_MEDIA_TMP_DIR, { recursive: true });
+  const tmpOut = path9.join(
+    TV_MEDIA_TMP_DIR,
+    `opt_${path9.basename(filePath, path9.extname(filePath))}_${Date.now()}.mp4`
+  );
+  const ffmpegArgs = needsTranscode ? [
+    "-y",
+    "-i",
+    filePath,
+    "-c:v",
+    "libx264",
+    "-preset",
+    "veryfast",
+    "-crf",
+    "24",
+    "-maxrate",
+    "2500k",
+    "-bufsize",
+    "5000k",
+    "-vf",
+    "scale='min(1280,iw)':-2",
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "128k",
+    "-ar",
+    "44100",
+    "-ac",
+    "2",
+    "-avoid_negative_ts",
+    "make_zero",
+    "-movflags",
+    "+faststart",
+    tmpOut
+  ] : ["-y", "-i", filePath, "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", tmpOut];
+  try {
+    const started = Date.now();
+    await execFileAsync("ffmpeg", ffmpegArgs, { timeout: 18e4, maxBuffer: 4 * 1024 * 1024 });
+    const outStat = await fs9.stat(tmpOut);
+    if (!outStat.isFile() || outStat.size < 256) {
+      throw new Error("FFmpeg produced an empty output file");
+    }
+    const targetExt = isMp4Container ? cleanExt : "mp4";
+    const targetPath = targetExt === cleanExt ? filePath : filePath.slice(0, filePath.length - path9.extname(filePath).length) + `.${targetExt}`;
+    await fs9.rename(tmpOut, targetPath);
+    if (targetPath !== filePath) {
+      await fs9.unlink(filePath).catch(() => {
+      });
+    }
+    console.info("[TV-MEDIA-OPTIMIZE] Optimized video for web streaming", {
+      file: path9.basename(targetPath),
+      mode: needsTranscode ? "transcode_h264_faststart" : "faststart_remux",
+      beforeBytes: stat.size,
+      afterBytes: outStat.size,
+      elapsedMs: Date.now() - started
+    });
+    return { finalPath: targetPath, finalExt: targetExt, optimized: true };
+  } catch (err) {
+    await fs9.unlink(tmpOut).catch(() => {
+    });
+    console.warn("[TV-MEDIA-OPTIMIZE] Skipped optimization (serving original):", {
+      file: path9.basename(filePath),
+      message: err?.message || String(err)
+    });
+    return { finalPath: filePath, finalExt: cleanExt, optimized: false };
+  }
+}
+var existingTvMigrationStarted = false;
+async function migrateExistingTvMediaVideos() {
+  if (existingTvMigrationStarted) return;
+  existingTvMigrationStarted = true;
+  try {
+    const entries = await fs9.readdir(TV_MEDIA_DIR, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const ext = path9.extname(entry.name).toLowerCase().replace(".", "");
+      if (!TV_MEDIA_VIDEO_EXTS.has(ext)) continue;
+      const fullPath = path9.join(TV_MEDIA_DIR, entry.name);
+      await optimizeTvMediaVideo(fullPath, ext);
+    }
+  } catch (err) {
+    console.warn("[TV-MEDIA-OPTIMIZE] Startup scan warning:", err?.message || String(err));
+  }
+}
+function handleTvMediaStream(req, res) {
+  const safeName = path9.basename(req.params.filename || "").replace(/[^a-zA-Z0-9._-]/g, "");
+  if (!safeName) {
+    return res.status(400).json({ error: "Invalid filename" });
+  }
+  const filePath = path9.join(TV_MEDIA_DIR, safeName);
+  let stat;
+  try {
+    stat = fsSync4.statSync(filePath);
+    if (!stat.isFile()) {
+      return res.status(404).json({ error: "Media not found" });
+    }
+  } catch {
+    return res.status(404).json({ error: "Media not found" });
+  }
+  const fileSize = stat.size;
+  const ext = path9.extname(safeName).toLowerCase();
+  const mime = TV_MEDIA_MIME_BY_EXT[ext] || "application/octet-stream";
+  const etag = `"${fileSize}-${Math.floor(stat.mtimeMs)}"`;
+  const lastModified = stat.mtime.toUTCString();
+  res.setHeader("Content-Type", mime);
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader(
+    "Access-Control-Expose-Headers",
+    "Accept-Ranges, Content-Range, Content-Length, Content-Type, ETag, Last-Modified"
+  );
+  res.setHeader("Accept-Ranges", "bytes");
+  res.setHeader("ETag", etag);
+  res.setHeader("Last-Modified", lastModified);
+  res.setHeader("Cache-Control", "private, no-cache, must-revalidate");
+  const rawRange = typeof req.headers.range === "string" ? req.headers.range.trim() : "";
+  const ifRange = typeof req.headers["if-range"] === "string" ? req.headers["if-range"].trim() : "";
+  const ifRangeMismatched = Boolean(ifRange) && ifRange !== etag && ifRange !== lastModified && fileSize <= TV_MEDIA_OPTIMIZE_MAX_BYTES;
+  if (rawRange && !ifRangeMismatched) {
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(rawRange);
+    if (!match || match[1] === "" && match[2] === "") {
+      res.setHeader("Content-Range", `bytes */${fileSize}`);
+      return res.status(416).end();
+    }
+    let start = 0;
+    let end = fileSize - 1;
+    if (match[1] === "") {
+      const suffixLen = parseInt(match[2], 10);
+      if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+        res.setHeader("Content-Range", `bytes */${fileSize}`);
+        return res.status(416).end();
+      }
+      start = Math.max(0, fileSize - suffixLen);
+      end = fileSize - 1;
+    } else {
+      start = parseInt(match[1], 10);
+      end = match[2] !== "" ? parseInt(match[2], 10) : fileSize - 1;
+    }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= fileSize || end < start) {
+      res.setHeader("Content-Range", `bytes */${fileSize}`);
+      return res.status(416).end();
+    }
+    const maxEndForFile = fileSize <= TV_MEDIA_DIRECT_RANGE_LIMIT ? fileSize - 1 : start + TV_MEDIA_RANGE_CHUNK_BYTES - 1;
+    const clampedEnd = Math.min(end, fileSize - 1, maxEndForFile);
+    const chunkLength = clampedEnd - start + 1;
+    res.status(206);
+    res.setHeader("Content-Range", `bytes ${start}-${clampedEnd}/${fileSize}`);
+    res.setHeader("Content-Length", String(chunkLength));
+    if (req.method === "HEAD") {
+      return res.end();
+    }
+    const stream2 = fsSync4.createReadStream(filePath, { start, end: clampedEnd });
+    stream2.on("error", (err) => {
+      if (!res.headersSent) {
+        res.status(500).json({ error: "Failed to stream media range" });
+      } else {
+        res.destroy(err);
+      }
+    });
+    res.on("close", () => {
+      if (!stream2.destroyed) stream2.destroy();
+    });
+    return stream2.pipe(res);
+  }
+  res.status(200);
+  res.setHeader("Content-Length", String(fileSize));
+  if (req.method === "HEAD") {
+    return res.end();
+  }
+  const stream = fsSync4.createReadStream(filePath);
+  stream.on("error", (err) => {
+    if (!res.headersSent) {
+      res.status(500).json({ error: "Failed to stream media file" });
+    } else {
+      res.destroy(err);
+    }
+  });
+  res.on("close", () => {
+    if (!stream.destroyed) stream.destroy();
+  });
+  return stream.pipe(res);
+}
+app.head("/api/media/tv/:filename", handleTvMediaStream);
+app.get("/api/media/tv/:filename", handleTvMediaStream);
+var TV_MEDIA_TMP_DIR = path9.join(TV_MEDIA_DIR, ".tmp");
+var TV_MEDIA_MIME_TO_EXT = {
+  "video/mp4": "mp4",
+  "application/mp4": "mp4",
+  "video/webm": "webm",
+  "video/ogg": "ogg",
+  "application/ogg": "ogg",
+  "video/quicktime": "mov",
+  "video/x-m4v": "m4v",
+  "video/x-matroska": "mkv",
+  "video/3gpp": "3gp",
+  "video/3gpp2": "3gp",
+  "video/x-msvideo": "avi",
+  "video/avi": "avi",
+  "video/msvideo": "avi",
+  "video/mp2t": "ts",
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/svg+xml": "svg"
+};
+var TV_MEDIA_ALLOWED_EXTS = /* @__PURE__ */ new Set([
+  "mp4",
+  "webm",
+  "ogg",
+  "ogv",
+  "mov",
+  "m4v",
+  "mkv",
+  "3gp",
+  "avi",
+  "ts",
+  "png",
+  "jpg",
+  "jpeg",
+  "webp",
+  "gif",
+  "svg"
+]);
+function resolveTvMediaExt(rawFileName, contentType) {
+  const origExt = path9.extname(rawFileName).toLowerCase().replace(".", "");
+  const normalizedOrigExt = origExt === "jpeg" ? "jpg" : origExt === "ogv" ? "ogg" : origExt;
+  let ext = TV_MEDIA_ALLOWED_EXTS.has(normalizedOrigExt) ? normalizedOrigExt : "";
+  if (!ext) {
+    ext = TV_MEDIA_MIME_TO_EXT[contentType.split(";")[0].trim().toLowerCase()] || "";
+  }
+  return { ext, origExt };
+}
+async function cleanupStaleTvMediaChunks() {
+  try {
+    const entries = await fs9.readdir(TV_MEDIA_TMP_DIR, { withFileTypes: true });
+    const cutoff = Date.now() - 30 * 60 * 1e3;
+    await Promise.all(
+      entries.map(async (entry) => {
+        if (!entry.isFile()) return;
+        const p = path9.join(TV_MEDIA_TMP_DIR, entry.name);
+        try {
+          const st = await fs9.stat(p);
+          if (st.mtimeMs < cutoff) {
+            await fs9.unlink(p);
+          }
+        } catch {
+        }
+      })
+    );
+  } catch {
+  }
+}
+app.post(
+  "/api/admin/tv-media/upload",
+  (req, res, next) => {
+    const rawHeaderName = String(req.headers["x-file-name"] || "");
+    let decodedName = rawHeaderName;
+    try {
+      decodedName = decodeURIComponent(rawHeaderName);
+    } catch {
+    }
+    console.info("[TV-MEDIA-UPLOAD] Incoming upload request", {
+      fileName: decodedName || "(none)",
+      contentType: String(req.headers["content-type"] || "(none)"),
+      contentLength: String(req.headers["content-length"] || "(chunked)"),
+      hasAdminPinHeader: Boolean(req.headers["x-admin-pin"])
+    });
+    res.on("finish", () => {
+      if (res.statusCode === 401) {
+        console.warn("[TV-MEDIA-UPLOAD] Rejected 401: Invalid or missing Admin PIN", {
+          fileName: decodedName || "(none)",
+          hasAdminPinHeader: Boolean(req.headers["x-admin-pin"])
+        });
+      }
+    });
+    next();
+  },
+  requireAdmin,
+  express.raw({
+    type: () => true,
+    limit: "65mb"
+  }),
+  async (req, res) => {
+    const encodedFileName = String(req.headers["x-file-name"] || "");
+    let rawFileName = encodedFileName;
+    try {
+      rawFileName = decodeURIComponent(encodedFileName);
+    } catch {
+    }
+    const contentType = String(req.headers["content-type"] || "").toLowerCase();
+    try {
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || buf.length === 0) {
+        console.warn("[TV-MEDIA-UPLOAD] Rejected 400 EMPTY_PAYLOAD", {
+          fileName: rawFileName || "(none)",
+          contentType,
+          isBuffer: Buffer.isBuffer(buf)
+        });
+        return res.status(400).json({
+          error: "Empty media payload (0 bytes received by server).",
+          code: "EMPTY_PAYLOAD"
+        });
+      }
+      if (buf.length > 60 * 1024 * 1024) {
+        const sizeMb = (buf.length / (1024 * 1024)).toFixed(2);
+        console.warn("[TV-MEDIA-UPLOAD] Rejected 413 FILE_TOO_LARGE", {
+          fileName: rawFileName || "(none)",
+          sizeMb,
+          byteLength: buf.length
+        });
+        return res.status(413).json({
+          error: `File size (${sizeMb} MB) exceeds the 60 MB limit.`,
+          code: "FILE_TOO_LARGE"
+        });
+      }
+      const { ext, origExt } = resolveTvMediaExt(rawFileName, contentType);
+      if (!ext) {
+        console.warn("[TV-MEDIA-UPLOAD] Rejected 400 UNSUPPORTED_FORMAT", {
+          fileName: rawFileName || "(none)",
+          origExt: origExt || "(none)",
+          contentType: contentType || "(none)",
+          byteLength: buf.length
+        });
+        return res.status(400).json({
+          error: `Unsupported media format (ext="${origExt || "none"}", type="${contentType.split(";")[0].trim() || "none"}"). Use MP4, WebM, MOV, M4V, MKV, OGG, 3GP, AVI, TS, PNG, JPG, or WEBP.`,
+          code: "UNSUPPORTED_FORMAT"
+        });
+      }
+      await fs9.mkdir(TV_MEDIA_DIR, { recursive: true });
+      const baseSlug = path9.basename(rawFileName, path9.extname(rawFileName)).toLowerCase().replace(/[^a-z0-9]/g, "_").slice(0, 28) || "tv_ad";
+      const filename = `${baseSlug}_${Date.now()}.${ext}`;
+      const rawSavedPath = path9.join(TV_MEDIA_DIR, filename);
+      await fs9.writeFile(rawSavedPath, buf);
+      const optimized = await optimizeTvMediaVideo(rawSavedPath, ext);
+      const finalFilename = path9.basename(optimized.finalPath);
+      const finalSize = fsSync4.existsSync(optimized.finalPath) ? fsSync4.statSync(optimized.finalPath).size : buf.length;
+      console.info("[TV-MEDIA-UPLOAD] Saved media file successfully", {
+        filename: finalFilename,
+        ext: optimized.finalExt,
+        optimized: optimized.optimized,
+        byteLength: finalSize,
+        sizeMb: (finalSize / (1024 * 1024)).toFixed(2)
+      });
+      return res.json({
+        success: true,
+        url: `/api/media/tv/${finalFilename}`
+      });
+    } catch (err) {
+      console.error("[TV-MEDIA-UPLOAD] Server write error", {
+        fileName: rawFileName || "(none)",
+        message: err?.message || String(err)
+      });
+      return res.status(500).json({
+        error: err.message || "Failed to upload TV media",
+        code: "SERVER_WRITE_ERROR"
+      });
+    }
+  },
+  (err, _req, res, _next) => {
+    const status = err?.status || err?.statusCode || (err?.type === "entity.too.large" ? 413 : 400);
+    const code = err?.type === "entity.too.large" ? "PAYLOAD_TOO_LARGE" : err?.type || "RAW_BODY_ERROR";
+    console.error("[TV-MEDIA-UPLOAD] Raw body parser error", {
+      status,
+      code,
+      message: err?.message
+    });
+    return res.status(status).json({
+      error: err?.type === "entity.too.large" ? "Video file exceeds the 65 MB server payload limit." : err?.message || "Failed to parse uploaded video payload",
+      code
+    });
+  }
+);
+app.post(
+  "/api/admin/tv-media/upload-chunk",
+  requireAdmin,
+  express.raw({
+    type: () => true,
+    limit: "8mb"
+  }),
+  async (req, res) => {
+    const encodedFileName = String(req.headers["x-file-name"] || "");
+    let rawFileName = encodedFileName;
+    try {
+      rawFileName = decodeURIComponent(encodedFileName);
+    } catch {
+    }
+    const contentType = String(req.headers["content-type"] || "").toLowerCase();
+    const rawUploadId = String(req.headers["x-upload-id"] || "").replace(/[^a-zA-Z0-9_-]/g, "");
+    const chunkIndex = Number.parseInt(String(req.headers["x-chunk-index"] || ""), 10);
+    const totalChunks = Number.parseInt(String(req.headers["x-total-chunks"] || ""), 10);
+    if (!rawUploadId || rawUploadId.length < 4 || !Number.isInteger(chunkIndex) || !Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 64 || chunkIndex < 0 || chunkIndex >= totalChunks) {
+      return res.status(400).json({
+        error: "Invalid chunked upload headers (x-upload-id, x-chunk-index, x-total-chunks).",
+        code: "INVALID_CHUNK_HEADERS"
+      });
+    }
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || buf.length === 0) {
+      return res.status(400).json({
+        error: "Empty media chunk payload (0 bytes received).",
+        code: "EMPTY_PAYLOAD"
+      });
+    }
+    const { ext, origExt } = resolveTvMediaExt(rawFileName, contentType);
+    if (!ext) {
+      return res.status(400).json({
+        error: `Unsupported media format (ext="${origExt || "none"}", type="${contentType.split(";")[0].trim() || "none"}"). Use MP4, WebM, MOV, M4V, MKV, OGG, 3GP, AVI, TS, PNG, JPG, or WEBP.`,
+        code: "UNSUPPORTED_FORMAT"
+      });
+    }
+    const tmpPath = path9.join(TV_MEDIA_TMP_DIR, `${rawUploadId}.part`);
+    try {
+      await fs9.mkdir(TV_MEDIA_TMP_DIR, { recursive: true });
+      if (chunkIndex === 0) {
+        void cleanupStaleTvMediaChunks();
+        await fs9.writeFile(tmpPath, buf);
+      } else {
+        let currentSize = 0;
+        try {
+          const stat = await fs9.stat(tmpPath);
+          currentSize = stat.size;
+        } catch {
+          return res.status(409).json({
+            error: "Upload session expired or missing initial chunk. Please retry upload.",
+            code: "CHUNK_SESSION_MISSING"
+          });
+        }
+        if (currentSize + buf.length > 60 * 1024 * 1024) {
+          await fs9.unlink(tmpPath).catch(() => {
+          });
+          return res.status(413).json({
+            error: "Combined file size exceeds the 60 MB upload limit.",
+            code: "FILE_TOO_LARGE"
+          });
+        }
+        await fs9.appendFile(tmpPath, buf);
+      }
+      if (chunkIndex < totalChunks - 1) {
+        return res.json({
+          success: true,
+          partial: true,
+          chunkIndex,
+          totalChunks
+        });
+      }
+      const finalStat = await fs9.stat(tmpPath);
+      if (finalStat.size > 60 * 1024 * 1024) {
+        await fs9.unlink(tmpPath).catch(() => {
+        });
+        return res.status(413).json({
+          error: "Combined file size exceeds the 60 MB upload limit.",
+          code: "FILE_TOO_LARGE"
+        });
+      }
+      await fs9.mkdir(TV_MEDIA_DIR, { recursive: true });
+      const baseSlug = path9.basename(rawFileName, path9.extname(rawFileName)).toLowerCase().replace(/[^a-z0-9]/g, "_").slice(0, 28) || "tv_ad";
+      const filename = `${baseSlug}_${Date.now()}.${ext}`;
+      const rawSavedPath = path9.join(TV_MEDIA_DIR, filename);
+      await fs9.rename(tmpPath, rawSavedPath);
+      const optimized = await optimizeTvMediaVideo(rawSavedPath, ext);
+      const finalFilename = path9.basename(optimized.finalPath);
+      const finalSize = fsSync4.existsSync(optimized.finalPath) ? fsSync4.statSync(optimized.finalPath).size : finalStat.size;
+      console.info("[TV-MEDIA-UPLOAD] Saved chunked media file successfully", {
+        filename: finalFilename,
+        ext: optimized.finalExt,
+        optimized: optimized.optimized,
+        chunks: totalChunks,
+        byteLength: finalSize,
+        sizeMb: (finalSize / (1024 * 1024)).toFixed(2)
+      });
+      return res.json({
+        success: true,
+        url: `/api/media/tv/${finalFilename}`
+      });
+    } catch (err) {
+      await fs9.unlink(tmpPath).catch(() => {
+      });
+      console.error("[TV-MEDIA-UPLOAD] Chunked upload write error", {
+        fileName: rawFileName || "(none)",
+        chunkIndex,
+        totalChunks,
+        message: err?.message || String(err)
+      });
+      return res.status(500).json({
+        error: err?.message || "Failed to save uploaded media chunk",
+        code: "SERVER_WRITE_ERROR"
+      });
+    }
+  },
+  (err, _req, res, _next) => {
+    const status = err?.status || err?.statusCode || (err?.type === "entity.too.large" ? 413 : 400);
+    const code = err?.type === "entity.too.large" ? "CHUNK_TOO_LARGE" : err?.type || "RAW_BODY_ERROR";
+    return res.status(status).json({
+      error: err?.message || "Failed to parse media chunk payload",
+      code
+    });
+  }
+);
+var ASSETS_DIR = path9.resolve(process.cwd(), "Assets");
+try {
+  fsSync4.mkdirSync(ASSETS_DIR, { recursive: true });
+} catch {
+}
+app.use(
+  "/Assets",
+  express.static(ASSETS_DIR, {
+    maxAge: "1h",
+    setHeaders: (res) => {
+      res.setHeader("Cache-Control", "public, max-age=3600");
+    }
+  })
+);
+app.get("/api/audio/assets", async (_req, res) => {
+  const slots = [
+    { key: "four", filename: "four.mp3", label: "Four (4) Boundary" },
+    { key: "six", filename: "six.mp3", label: "Six (6) Maximum" },
+    { key: "wicket", filename: "wicket.mp3", label: "Wicket Timber" },
+    { key: "crowd", filename: "crowd.mp3", label: "Crowd Ambience Loop" }
+  ];
+  const assets = await Promise.all(
+    slots.map(async (slot) => {
+      const filePath = path9.join(ASSETS_DIR, slot.filename);
+      try {
+        const stat = await fs9.stat(filePath);
+        return {
+          key: slot.key,
+          label: slot.label,
+          filename: slot.filename,
+          url: `/Assets/${slot.filename}`,
+          exists: stat.isFile(),
+          sizeBytes: stat.size
+        };
+      } catch {
+        return {
+          key: slot.key,
+          label: slot.label,
+          filename: slot.filename,
+          url: `/Assets/${slot.filename}`,
+          exists: false,
+          sizeBytes: 0
+        };
+      }
+    })
+  );
+  return res.json({ success: true, assets });
+});
+var AUDIO_MEDIA_DIR = path9.resolve(process.cwd(), "data", "audio-media");
+try {
+  fsSync4.mkdirSync(AUDIO_MEDIA_DIR, { recursive: true });
+} catch {
+}
+app.get("/api/media/audio/:filename", (req, res) => {
+  const safeName = path9.basename(req.params.filename || "").replace(/[^a-zA-Z0-9._-]/g, "");
+  if (!safeName) {
+    return res.status(400).json({ error: "Invalid filename" });
+  }
+  const filePath = path9.join(AUDIO_MEDIA_DIR, safeName);
+  if (!fsSync4.existsSync(filePath)) {
+    return res.status(404).json({ error: "Audio file not found" });
+  }
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  return res.sendFile(filePath);
+});
+app.post(
+  "/api/admin/audio/upload",
+  requireAdmin,
+  express.raw({
+    type: ["audio/*", "application/octet-stream"],
+    limit: "3mb"
+  }),
+  async (req, res) => {
+    try {
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || buf.length === 0) {
+        return res.status(400).json({ error: "Empty audio payload" });
+      }
+      if (buf.length > 3 * 1024 * 1024) {
+        return res.status(413).json({ error: "Audio file 3MB se chhoti honi chahiye taake app fast rahe." });
+      }
+      const rawFileName = String(req.headers["x-file-name"] || "");
+      const contentType = String(req.headers["content-type"] || "").toLowerCase();
+      const origExt = path9.extname(rawFileName).toLowerCase().replace(".", "");
+      const mimeToExt = {
+        "audio/mpeg": "mp3",
+        "audio/mp3": "mp3",
+        "audio/wav": "wav",
+        "audio/wave": "wav",
+        "audio/x-wav": "wav",
+        "audio/ogg": "ogg",
+        "audio/webm": "webm",
+        "audio/mp4": "m4a",
+        "audio/x-m4a": "m4a",
+        "audio/aac": "aac"
+      };
+      const allowedExts = /* @__PURE__ */ new Set(["mp3", "wav", "ogg", "webm", "m4a", "aac"]);
+      let ext = mimeToExt[contentType.split(";")[0].trim()] || "";
+      if (!ext && allowedExts.has(origExt)) {
+        ext = origExt;
+      }
+      if (!ext) {
+        return res.status(400).json({ error: "Unsupported audio format. Use MP3, WAV, OGG, WEBM, or M4A." });
+      }
+      await fs9.mkdir(AUDIO_MEDIA_DIR, { recursive: true });
+      const baseSlug = path9.basename(rawFileName, path9.extname(rawFileName)).toLowerCase().replace(/[^a-z0-9]/g, "_").slice(0, 28) || "cricket_sfx";
+      const filename = `${baseSlug}_${Date.now()}.${ext}`;
+      await fs9.writeFile(path9.join(AUDIO_MEDIA_DIR, filename), buf);
+      return res.json({
+        success: true,
+        url: `/api/media/audio/${filename}`
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err.message || "Failed to upload audio file" });
+    }
+  }
+);
+var APK_DIR = path9.resolve(process.cwd(), "data", "apk");
+var APK_TMP_DIR = path9.join(APK_DIR, ".tmp");
+try {
+  fsSync4.mkdirSync(APK_DIR, { recursive: true });
+} catch {
+}
+function handleApkDownload(req, res) {
+  const safeName = path9.basename(req.params.filename || "").replace(/[^a-zA-Z0-9._-]/g, "");
+  if (!safeName || !safeName.toLowerCase().endsWith(".apk")) {
+    return res.status(400).json({ error: "Invalid APK filename" });
+  }
+  const filePath = path9.join(APK_DIR, safeName);
+  let stat;
+  try {
+    stat = fsSync4.statSync(filePath);
+    if (!stat.isFile()) {
+      return res.status(404).json({ error: "APK file not found" });
+    }
+  } catch {
+    return res.status(404).json({ error: "APK file not found" });
+  }
+  const fileSize = stat.size;
+  const etag = `"${fileSize}-${Math.floor(stat.mtimeMs)}"`;
+  const lastModified = stat.mtime.toUTCString();
+  res.setHeader("Content-Type", "application/vnd.android.package-archive");
+  res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+  res.setHeader("Accept-Ranges", "bytes");
+  res.setHeader("ETag", etag);
+  res.setHeader("Last-Modified", lastModified);
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  const rawRange = typeof req.headers.range === "string" ? req.headers.range.trim() : "";
+  if (rawRange) {
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(rawRange);
+    if (!match || match[1] === "" && match[2] === "") {
+      res.setHeader("Content-Range", `bytes */${fileSize}`);
+      return res.status(416).end();
+    }
+    const start = match[1] === "" ? Math.max(0, fileSize - parseInt(match[2], 10)) : parseInt(match[1], 10);
+    const end = match[1] === "" ? fileSize - 1 : match[2] !== "" ? parseInt(match[2], 10) : fileSize - 1;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= fileSize || end < start) {
+      res.setHeader("Content-Range", `bytes */${fileSize}`);
+      return res.status(416).end();
+    }
+    const clampedEnd = Math.min(end, fileSize - 1, start + 8 * 1024 * 1024 - 1);
+    res.status(206);
+    res.setHeader("Content-Range", `bytes ${start}-${clampedEnd}/${fileSize}`);
+    res.setHeader("Content-Length", String(clampedEnd - start + 1));
+    if (req.method === "HEAD") return res.end();
+    const stream = fsSync4.createReadStream(filePath, { start, end: clampedEnd });
+    stream.on("error", () => {
+      if (!res.headersSent) res.status(500).json({ error: "Failed to read APK range" });
+      else res.destroy();
+    });
+    res.on("close", () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    return stream.pipe(res);
+  }
+  res.status(200);
+  res.setHeader("Content-Length", String(fileSize));
+  if (req.method === "HEAD") return res.end();
+  return res.sendFile(filePath);
+}
+app.head("/api/app/download/:filename", handleApkDownload);
+app.get("/api/app/download/:filename", handleApkDownload);
+app.get("/api/admin/apk/list", requireAdmin, async (_req, res) => {
+  try {
+    await fs9.mkdir(APK_DIR, { recursive: true });
+    const entries = await fs9.readdir(APK_DIR, { withFileTypes: true });
+    const files = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".apk")) continue;
+      const fullPath = path9.join(APK_DIR, entry.name);
+      try {
+        const stat = await fs9.stat(fullPath);
+        if (!stat.isFile() || stat.size <= 0) continue;
+        files.push({
+          filename: entry.name,
+          url: `/api/app/download/${entry.name}`,
+          sizeBytes: stat.size,
+          sizeLabel: `${Math.max(1, Math.round(stat.size / (1024 * 1024)))} MB`,
+          updatedAt: Math.floor(stat.mtimeMs)
+        });
+      } catch {
+      }
+    }
+    files.sort((a, b) => b.updatedAt - a.updatedAt);
+    return res.json({ success: true, files });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || "Failed to list uploaded APKs" });
+  }
+});
+app.post(
+  "/api/admin/apk/upload",
+  requireAdmin,
+  express.raw({
+    type: () => true,
+    limit: "25mb"
+  }),
+  async (req, res) => {
+    try {
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || buf.length === 0) {
+        return res.status(400).json({ error: "Empty APK payload" });
+      }
+      if (buf.length > 100 * 1024 * 1024) {
+        return res.status(413).json({ error: "APK file must be under 100MB" });
+      }
+      const encodedFileName = String(req.headers["x-file-name"] || "");
+      let rawFileName = encodedFileName;
+      try {
+        rawFileName = decodeURIComponent(encodedFileName);
+      } catch {
+      }
+      await fs9.mkdir(APK_DIR, { recursive: true });
+      const baseSlug = path9.basename(rawFileName, path9.extname(rawFileName)).toLowerCase().replace(/[^a-z0-9]/g, "_").slice(0, 28) || "live_cricket_app";
+      const filename = `${baseSlug}_${Date.now()}.apk`;
+      await fs9.writeFile(path9.join(APK_DIR, filename), buf);
+      return res.json({
+        success: true,
+        filename,
+        sizeBytes: buf.length,
+        sizeLabel: `${Math.max(1, Math.round(buf.length / (1024 * 1024)))} MB`,
+        url: `/api/app/download/${filename}`
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err.message || "Failed to upload APK file" });
+    }
+  }
+);
+app.post(
+  "/api/admin/apk/upload-chunk",
+  requireAdmin,
+  express.raw({
+    type: () => true,
+    limit: "8mb"
+  }),
+  async (req, res) => {
+    const encodedFileName = String(req.headers["x-file-name"] || "");
+    let rawFileName = encodedFileName;
+    try {
+      rawFileName = decodeURIComponent(encodedFileName);
+    } catch {
+    }
+    const rawUploadId = String(req.headers["x-upload-id"] || "").replace(/[^a-zA-Z0-9_-]/g, "");
+    const chunkIndex = Number.parseInt(String(req.headers["x-chunk-index"] || ""), 10);
+    const totalChunks = Number.parseInt(String(req.headers["x-total-chunks"] || ""), 10);
+    if (!rawUploadId || rawUploadId.length < 4 || !Number.isInteger(chunkIndex) || !Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 64 || chunkIndex < 0 || chunkIndex >= totalChunks) {
+      return res.status(400).json({ error: "Invalid APK chunked upload headers." });
+    }
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || buf.length === 0) {
+      return res.status(400).json({ error: "Empty APK chunk payload." });
+    }
+    const tmpPath = path9.join(APK_TMP_DIR, `${rawUploadId}.part`);
+    try {
+      await fs9.mkdir(APK_TMP_DIR, { recursive: true });
+      if (chunkIndex === 0) {
+        await fs9.writeFile(tmpPath, buf);
+      } else {
+        let currentSize = 0;
+        try {
+          currentSize = (await fs9.stat(tmpPath)).size;
+        } catch {
+          return res.status(409).json({ error: "APK upload session missing. Please retry." });
+        }
+        if (currentSize + buf.length > 100 * 1024 * 1024) {
+          await fs9.unlink(tmpPath).catch(() => {
+          });
+          return res.status(413).json({ error: "APK file must be under 100MB" });
+        }
+        await fs9.appendFile(tmpPath, buf);
+      }
+      if (chunkIndex < totalChunks - 1) {
+        return res.json({ success: true, partial: true, chunkIndex, totalChunks });
+      }
+      await fs9.mkdir(APK_DIR, { recursive: true });
+      const baseSlug = path9.basename(rawFileName, path9.extname(rawFileName)).toLowerCase().replace(/[^a-z0-9]/g, "_").slice(0, 28) || "live_cricket_app";
+      const filename = `${baseSlug}_${Date.now()}.apk`;
+      const finalApkPath = path9.join(APK_DIR, filename);
+      await fs9.rename(tmpPath, finalApkPath);
+      const finalSizeBytes = (await fs9.stat(finalApkPath)).size;
+      return res.json({
+        success: true,
+        filename,
+        sizeBytes: finalSizeBytes,
+        sizeLabel: `${Math.max(1, Math.round(finalSizeBytes / (1024 * 1024)))} MB`,
+        url: `/api/app/download/${filename}`
+      });
+    } catch (err) {
+      await fs9.unlink(tmpPath).catch(() => {
+      });
+      return res.status(500).json({ error: err?.message || "Failed to save chunked APK file" });
+    }
+  }
+);
+app.post("/api/admin/apk/verify", requireAdmin, async (req, res) => {
+  const rawUrl = typeof req.body?.url === "string" ? req.body.url.trim() : "";
+  const startedAt = Date.now();
+  const checkedAt = Date.now();
+  if (!rawUrl) {
+    return res.status(400).json({
+      valid: false,
+      is200Ok: false,
+      status: 0,
+      statusText: "Bad Request",
+      methodUsed: "HEAD",
+      latencyMs: 0,
+      checkedAt,
+      error: "URL is required"
+    });
+  }
+  if (rawUrl.startsWith("/api/app/download/")) {
+    const safeName = path9.basename(rawUrl).replace(/[^a-zA-Z0-9._-]/g, "");
+    const filePath = path9.join(APK_DIR, safeName);
+    if (safeName.toLowerCase().endsWith(".apk") && fsSync4.existsSync(filePath)) {
+      const stat = fsSync4.statSync(filePath);
+      return res.json({
+        valid: true,
+        is200Ok: true,
+        status: 200,
+        statusText: "OK",
+        methodUsed: "LOCAL",
+        latencyMs: Date.now() - startedAt,
+        contentType: "application/vnd.android.package-archive",
+        finalUrl: rawUrl,
+        contentLength: stat.size,
+        checkedAt
+      });
+    }
+    return res.json({
+      valid: false,
+      is200Ok: false,
+      status: 404,
+      statusText: "Not Found",
+      methodUsed: "LOCAL",
+      latencyMs: Date.now() - startedAt,
+      checkedAt,
+      error: "Uploaded APK file not found on server"
+    });
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return res.status(400).json({
+      valid: false,
+      is200Ok: false,
+      status: 0,
+      statusText: "Invalid URL",
+      methodUsed: "HEAD",
+      latencyMs: 0,
+      checkedAt,
+      error: "Invalid URL format"
+    });
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return res.status(400).json({
+      valid: false,
+      is200Ok: false,
+      status: 0,
+      statusText: "Unsupported Protocol",
+      methodUsed: "HEAD",
+      latencyMs: 0,
+      checkedAt,
+      error: "Only http/https URLs are supported"
+    });
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isPrivateHost = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0" || host.endsWith(".local") || /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host) || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+  if (isPrivateHost) {
+    return res.status(400).json({
+      valid: false,
+      is200Ok: false,
+      status: 0,
+      statusText: "Blocked Host",
+      methodUsed: "HEAD",
+      latencyMs: 0,
+      checkedAt,
+      error: "Private or loopback addresses cannot be probed"
+    });
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7e3);
+  try {
+    let methodUsed = "HEAD";
+    let response = await fetch(parsed.toString(), {
+      method: "HEAD",
+      redirect: "follow",
+      signal: controller.signal
+    });
+    if (response.status === 405 || response.status === 403) {
+      methodUsed = "GET_RANGE";
+      response = await fetch(parsed.toString(), {
+        method: "GET",
+        headers: { Range: "bytes=0-0" },
+        redirect: "follow",
+        signal: controller.signal
+      });
+    }
+    const lenHeader = response.headers.get("content-length");
+    const rangeHeader = response.headers.get("content-range");
+    let contentLength = lenHeader ? Number(lenHeader) : void 0;
+    if (methodUsed === "GET_RANGE" && rangeHeader) {
+      const totalMatch = rangeHeader.match(/\/(\d+)\s*$/);
+      if (totalMatch) {
+        contentLength = Number(totalMatch[1]);
+      }
+    }
+    const contentType = response.headers.get("content-type") || void 0;
+    const is200Ok = methodUsed === "HEAD" ? response.status === 200 : response.status === 200 || response.status === 206;
+    return res.json({
+      valid: response.ok,
+      is200Ok,
+      status: response.status,
+      statusText: response.statusText || (response.ok ? "OK" : "Error"),
+      methodUsed,
+      latencyMs: Date.now() - startedAt,
+      contentType,
+      finalUrl: response.url || parsed.toString(),
+      contentLength: Number.isFinite(contentLength) ? contentLength : void 0,
+      checkedAt,
+      error: response.ok ? void 0 : `Server returned HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`
+    });
+  } catch (err) {
+    return res.json({
+      valid: false,
+      is200Ok: false,
+      status: 0,
+      statusText: err?.name === "AbortError" ? "Timeout" : "Network Error",
+      methodUsed: "HEAD",
+      latencyMs: Date.now() - startedAt,
+      checkedAt,
+      error: err?.name === "AbortError" ? "Verification timed out" : err?.message || "Unable to reach URL"
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+var DOWNLOAD_ANALYTICS_FILE = path9.resolve(process.cwd(), "data", "download-analytics.json");
+async function readDownloadAnalyticsStore() {
+  try {
+    const raw = await fs9.readFile(DOWNLOAD_ANALYTICS_FILE, "utf-8");
+    const parsed = JSON.parse(raw);
+    return {
+      totalClicks: typeof parsed?.totalClicks === "number" ? parsed.totalClicks : 0,
+      recentEvents: Array.isArray(parsed?.recentEvents) ? parsed.recentEvents : []
+    };
+  } catch {
+    return { totalClicks: 0, recentEvents: [] };
+  }
+}
+app.post("/api/analytics/download-intent", async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const sanitizeStr = (val, maxLen) => typeof val === "string" ? val.trim().slice(0, maxLen) : "";
+    const rawAction = sanitizeStr(body.action, 32);
+    const action = rawAction === "pwa_install" || rawAction === "install_modal" ? rawAction : "apk_download";
+    const record = {
+      id: `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      elementId: sanitizeStr(body.elementId, 64) || "app-download-button",
+      variant: sanitizeStr(body.variant, 32) || "banner",
+      action,
+      fileUrl: sanitizeStr(body.fileUrl, 512),
+      version: sanitizeStr(body.version, 32),
+      siteName: sanitizeStr(body.siteName, 120),
+      pagePath: sanitizeStr(body.pagePath, 256),
+      userAgent: sanitizeStr(req.headers["user-agent"], 256),
+      timestamp: Date.now()
+    };
+    const store = await readDownloadAnalyticsStore();
+    store.totalClicks += 1;
+    store.recentEvents = [record, ...store.recentEvents].slice(0, 200);
+    await fs9.mkdir(path9.dirname(DOWNLOAD_ANALYTICS_FILE), { recursive: true });
+    await fs9.writeFile(DOWNLOAD_ANALYTICS_FILE, JSON.stringify(store, null, 2), "utf-8");
+    return res.status(200).json({
+      success: true,
+      totalClicks: store.totalClicks,
+      eventId: record.id
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Failed to log download intent" });
+  }
+});
+app.get("/api/admin/analytics/downloads", requireAdmin, async (_req, res) => {
+  try {
+    const store = await readDownloadAnalyticsStore();
+    return res.json({
+      success: true,
+      totalClicks: store.totalClicks,
+      recentEvents: store.recentEvents
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Failed to read download analytics" });
+  }
+});
 async function startServer() {
   const isProd = process.env.NODE_ENV === "production";
   const httpServer = http.createServer(app);
+  httpServer.requestTimeout = 10 * 60 * 1e3;
   if (!isProd) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
@@ -6584,14 +11105,16 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path5.resolve(__dirname, "dist");
-    const indexHtmlPath = path5.resolve(distPath, "index.html");
+    const distPath = path9.resolve(__dirname, "dist");
+    const indexHtmlPath = path9.resolve(distPath, "index.html");
     app.use(express.static(distPath));
     app.get("*", async (_req, res) => {
       try {
-        const rawHtml = await fs5.readFile(indexHtmlPath, "utf-8");
+        const rawHtml = await fs9.readFile(indexHtmlPath, "utf-8");
+        const rawApiBase = (process.env.VITE_API_BASE_URL || process.env.RENDER_EXTERNAL_URL || "").trim();
+        const normalizedApiBase = rawApiBase ? /^https?:\/\//i.test(rawApiBase) ? rawApiBase.replace(/\/+$/, "") : `https://${rawApiBase.replace(/\/+$/, "")}` : "";
         const runtimeConfig = {
-          apiBaseUrl: process.env.VITE_API_BASE_URL || process.env.RENDER_EXTERNAL_URL || "",
+          apiBaseUrl: normalizedApiBase,
           deployedAt: Date.now()
         };
         const scriptTag = `<script>window.__RUNTIME_CONFIG__ = ${JSON.stringify(runtimeConfig)};</script>`;
@@ -6611,6 +11134,7 @@ async function startServer() {
     } else {
       console.warn(`[SECURITY WARNING] No ADMIN_PIN configured on server! Admin Studio will reject authentication until ADMIN_PIN is set in environment or data/admin-pin.key`);
     }
+    void migrateExistingTvMediaVideos();
   });
   httpServer.on("error", (err) => {
     if (err.code === "EADDRINUSE") {

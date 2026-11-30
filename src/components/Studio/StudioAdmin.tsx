@@ -27,6 +27,8 @@ import {
   updateMonetizationConfig,
   fetchAdminViewerStats,
   uploadApkFile,
+  fetchUploadedApkFiles,
+  UploadedApkFileInfo,
   verifyApkDownloadUrl,
   ApkUrlVerifyResult,
   MediaUploadDiagnosticEvent,
@@ -177,6 +179,7 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
   const [mobileBrandBadgeInput, setMobileBrandBadgeInput] = useState<string>('LIVE CRICKET TV');
   const [polledViewerStats, setPolledViewerStats] = useState<LiveViewerStats | null>(null);
   const [isUploadingApk, setIsUploadingApk] = useState(false);
+  const [uploadedApkFiles, setUploadedApkFiles] = useState<UploadedApkFileInfo[]>([]);
   const [gameApkUrlInput, setGameApkUrlInput] = useState<string>('');
   const [gameApkSizeInput, setGameApkSizeInput] = useState<string>('12 MB');
   const [isUploadingGameApk, setIsUploadingGameApk] = useState(false);
@@ -445,6 +448,13 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
       }
     });
   }, []);
+
+  useEffect(() => {
+    if (!isAuthorized || !adminPin) return;
+    fetchUploadedApkFiles(adminPin).then((files) => {
+      setUploadedApkFiles(files);
+    });
+  }, [isAuthorized, adminPin]);
 
   useEffect(() => {
     return subscribeMediaUploadDiagnostics((event, history) => {
@@ -961,21 +971,87 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
     setIsUploadingApk(true);
     try {
       const uploaded = await uploadApkFile(file, adminPin);
+      const sizeMb =
+        uploaded.sizeLabel || `${Math.max(1, Math.round(file.size / (1024 * 1024)))} MB`;
       setApkUrlInput(uploaded.url);
+
+      const shouldAlsoLinkBanner = !gameApkUrlInput.trim();
+      const patch: Partial<NonNullable<MonetizationConfig['broadcastSettings']>> = {
+        appDownload: {
+          enabled: true,
+          apkUrl: uploaded.url,
+          version: apkVersionInput.trim() || '1.0.0'
+        }
+      };
+      if (shouldAlsoLinkBanner) {
+        setGameApkUrlInput(uploaded.url);
+        setGameApkSizeInput(sizeMb);
+        setGameApkVerifyStatus({
+          valid: true,
+          status: 200,
+          finalUrl: uploaded.url,
+          contentLength: file.size
+        });
+        patch.sixProCricket = {
+          enabled: true,
+          apkUrl: uploaded.url,
+          sizeLabel: sizeMb
+        };
+      }
+
       await persistBroadcastSettings(
-        {
-          appDownload: {
-            enabled: true,
-            apkUrl: uploaded.url,
-            version: apkVersionInput.trim() || '1.0.0'
-          }
-        },
-        `APK file "${file.name}" upload & live website download button par attach ho gayi!`
+        patch,
+        shouldAlsoLinkBanner
+          ? `APK file "${file.name}" (${sizeMb}) upload & Website + Bottom Banner dono par live ho gayi!`
+          : `APK file "${file.name}" upload & live website download button par attach ho gayi!`
       );
+      fetchUploadedApkFiles(adminPin).then(setUploadedApkFiles);
     } catch (err: any) {
       setStatusMessage({ text: err?.message || 'APK upload fail ho gayi', type: 'error' });
     } finally {
       setIsUploadingApk(false);
+    }
+  };
+
+  const handleAttachExistingApk = async (
+    apk: UploadedApkFileInfo,
+    target: 'both' | 'app' | 'game'
+  ) => {
+    if (!isAuthorized || isSavingBroadcastWidget) return;
+    setIsSavingBroadcastWidget(true);
+    try {
+      const patch: Partial<NonNullable<MonetizationConfig['broadcastSettings']>> = {};
+      if (target === 'both' || target === 'app') {
+        setApkUrlInput(apk.url);
+        patch.appDownload = {
+          enabled: true,
+          apkUrl: apk.url,
+          version: apkVersionInput.trim() || '1.0.0'
+        };
+      }
+      if (target === 'both' || target === 'game') {
+        setGameApkUrlInput(apk.url);
+        setGameApkSizeInput(apk.sizeLabel);
+        setGameApkVerifyStatus({
+          valid: true,
+          status: 200,
+          finalUrl: apk.url,
+          contentLength: apk.sizeBytes
+        });
+        patch.sixProCricket = {
+          enabled: true,
+          apkUrl: apk.url,
+          sizeLabel: apk.sizeLabel
+        };
+      }
+      await persistBroadcastSettings(
+        patch,
+        `Uploaded APK "${apk.filename}" (${apk.sizeLabel}) live download par attach ho gayi!`
+      );
+    } catch (err: any) {
+      setStatusMessage({ text: err?.message || 'Failed to attach APK', type: 'error' });
+    } finally {
+      setIsSavingBroadcastWidget(false);
     }
   };
 
@@ -1068,7 +1144,8 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
     setIsUploadingGameApk(true);
     try {
       const uploaded = await uploadApkFile(file, adminPin);
-      const sizeMb = `${Math.max(1, Math.round(file.size / (1024 * 1024)))} MB`;
+      const sizeMb =
+        uploaded.sizeLabel || `${Math.max(1, Math.round(file.size / (1024 * 1024)))} MB`;
       setGameApkUrlInput(uploaded.url);
       setGameApkSizeInput(sizeMb);
       setGameApkVerifyStatus({ valid: true, status: 200, finalUrl: uploaded.url, contentLength: file.size });
@@ -1082,6 +1159,7 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
         },
         `SIX PRO 3D CRICKET APK "${file.name}" (${sizeMb}) upload & live download button par attach ho gayi!`
       );
+      fetchUploadedApkFiles(adminPin).then(setUploadedApkFiles);
     } catch (err: any) {
       setStatusMessage({ text: err?.message || 'Game APK upload fail ho gayi', type: 'error' });
     } finally {
@@ -2496,6 +2574,23 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
                 </button>
               </div>
             </div>
+
+            {uploadedApkFiles.length > 0 && (
+              <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-slate-300">
+                  <span className="font-bold text-emerald-300">Server Uploaded APK:</span>{' '}
+                  <code className="text-slate-200">{uploadedApkFiles[0].filename}</code> ({uploadedApkFiles[0].sizeLabel})
+                </div>
+                <button
+                  type="button"
+                  disabled={isSavingBroadcastWidget}
+                  onClick={() => handleAttachExistingApk(uploadedApkFiles[0], 'both')}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/45 text-emerald-200 text-[11px] font-black transition disabled:opacity-50"
+                >
+                  Attach to Website &amp; Banner
+                </button>
+              </div>
+            )}
           </div>
 
           {/* 0.6 SIX PRO 3D CRICKET — Game APK Download Config */}
@@ -2527,11 +2622,23 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
             </div>
 
             {!gameApkUrlInput.trim() && (
-              <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 px-3.5 py-2.5 text-xs text-amber-200 flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <span>
-                  Pichla GitHub link (<code className="text-amber-300">vi.0/app-release.2.apk</code>) 404 return kar raha tha isliye disable kiya gaya hai. Naya valid APK URL paste karein (Verify check ke saath) ya seedha <strong>.APK</strong> file upload karein.
-                </span>
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 px-3.5 py-2.5 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    Abhi bottom banner par APK link attach nahi hai isliye <strong>COMING SOON / Link update pending</strong> dikh raha hai. Valid APK link paste karein ya seedha <strong>.APK</strong> upload karein.
+                  </span>
+                </div>
+                {uploadedApkFiles.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isSavingBroadcastWidget}
+                    onClick={() => handleAttachExistingApk(uploadedApkFiles[0], 'game')}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black whitespace-nowrap shrink-0 transition disabled:opacity-50"
+                  >
+                    Attach {uploadedApkFiles[0].filename} ({uploadedApkFiles[0].sizeLabel})
+                  </button>
+                )}
               </div>
             )}
 
@@ -3285,6 +3392,23 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
                   </button>
                 </div>
               </div>
+
+              {uploadedApkFiles.length > 0 && (
+                <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs text-slate-300">
+                    <span className="font-bold text-emerald-300">Server Uploaded APK:</span>{' '}
+                    <code className="text-slate-200">{uploadedApkFiles[0].filename}</code> ({uploadedApkFiles[0].sizeLabel})
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSavingBroadcastWidget}
+                    onClick={() => handleAttachExistingApk(uploadedApkFiles[0], 'both')}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/45 text-emerald-200 text-[11px] font-black transition disabled:opacity-50"
+                  >
+                    Attach to Website &amp; Banner
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

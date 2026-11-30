@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { MatchPollChoice, MatchPollData, MatchState } from '../../types/cricket';
 import { castMatchPollVote, subscribeMatchPoll } from '../../services/firebaseContentService';
+import { isFirestoreReachable, subscribeFirestoreReachability } from '../../firebase';
 import { TeamFlag } from '../TeamFlag';
 import { CheckCircle2, Flame, Vote } from 'lucide-react';
 
@@ -32,6 +33,12 @@ export const LiveFanPollCard: React.FC<LiveFanPollCardProps> = ({
   });
   const [isVoting, setIsVoting] = useState(false);
   const [voteError, setVoteError] = useState<string | null>(null);
+  const [firestoreReachable, setFirestoreReachable] = useState<boolean>(() => isFirestoreReachable());
+
+  useEffect(() => {
+    if (isDemoPreview) return;
+    return subscribeFirestoreReachability(setFirestoreReachable);
+  }, [isDemoPreview]);
 
   useEffect(() => {
     try {
@@ -42,14 +49,14 @@ export const LiveFanPollCard: React.FC<LiveFanPollCardProps> = ({
     }
     setVoteError(null);
 
-    if (isDemoPreview) return;
+    if (isDemoPreview || !firestoreReachable) return;
     const unsub = subscribeMatchPoll(
       pollKeyId,
       (data) => setPollData(data),
       () => {}
     );
     return () => unsub();
-  }, [pollKeyId, isDemoPreview]);
+  }, [pollKeyId, isDemoPreview, firestoreReachable]);
 
   // Keep consistent Team 1 / Team 2 ordering even if innings switches
   const firstBattingCode = match.scorecards?.firstInnings?.teamCode;

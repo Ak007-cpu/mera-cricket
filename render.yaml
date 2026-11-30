@@ -20,11 +20,9 @@ services:
       - key: PORT
         value: 10000
 
+      # Optional: Set only if deploying frontend separately from backend (must include https://)
       - key: VITE_API_BASE_URL
-        fromService:
-          type: web
-          name: live-cricket-hd
-          property: host
+        sync: false
 
       - key: ADMIN_PIN
         generateValue: true

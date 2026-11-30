@@ -2163,23 +2163,71 @@ export async function fetchAdminViewerStats(adminPin: string): Promise<LiveViewe
   }
 }
 
+export interface UploadedApkFileInfo {
+  filename: string;
+  url: string;
+  sizeBytes: number;
+  sizeLabel: string;
+  updatedAt: number;
+}
+
+export async function fetchUploadedApkFiles(adminPin: string): Promise<UploadedApkFileInfo[]> {
+  try {
+    const res = await fetch(buildApiUrl('/api/admin/apk/list'), {
+      headers: {
+        Accept: 'application/json',
+        'x-admin-pin': (adminPin || '').trim()
+      }
+    });
+    if (!res.ok) return [];
+    const json = await res.json();
+    return Array.isArray(json?.files) ? json.files : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function uploadApkFile(
   file: File,
   adminPin: string
-): Promise<{ success: boolean; url: string }> {
-  const endpoint = buildApiUrl('/api/admin/apk/upload');
-  const xhrRes = await monitoredXhrUpload({
-    url: endpoint,
-    mediaKind: 'apk',
-    file,
-    fileName: file.name || 'live_cricket_app.apk',
-    headers: {
-      'Content-Type': file.type || 'application/vnd.android.package-archive',
-      'x-admin-pin': adminPin,
-      'x-file-name': encodeURIComponent(file.name || 'live_cricket_app.apk')
-    },
-    timeoutMs: 300_000
-  });
+): Promise<{ success: boolean; url: string; filename?: string; sizeBytes?: number; sizeLabel?: string }> {
+  const fileName = (file?.name || 'live_cricket_app.apk').trim();
+  if (!file || file.size === 0) {
+    throw new Error('Selected APK file is empty.');
+  }
+  if (!fileName.toLowerCase().endsWith('.apk')) {
+    throw new Error('Only .apk Android package files are allowed.');
+  }
+  if (file.size > 100 * 1024 * 1024) {
+    throw new Error('APK file exceeds the 100 MB upload limit.');
+  }
+
+  const trimmedPin = (adminPin || '').trim();
+  const useChunked = file.size > TV_MEDIA_CHUNK_BYTES;
+  const endpoint = buildApiUrl(useChunked ? '/api/admin/apk/upload-chunk' : '/api/admin/apk/upload');
+  const headers = {
+    'Content-Type': file.type || 'application/vnd.android.package-archive',
+    'x-admin-pin': trimmedPin,
+    'x-file-name': encodeURIComponent(fileName)
+  };
+
+  const xhrRes = useChunked
+    ? await monitoredChunkedXhrUpload({
+        url: endpoint,
+        mediaKind: 'apk',
+        file,
+        fileName,
+        headers
+      })
+    : await monitoredXhrUpload({
+        url: endpoint,
+        mediaKind: 'apk',
+        file,
+        fileName,
+        headers,
+        timeoutMs: 300_000
+      });
+
   if (xhrRes.status < 200 || xhrRes.status >= 300 || !xhrRes.json?.url) {
     throw new Error(xhrRes.json?.error || `Failed to upload APK file (HTTP ${xhrRes.status})`);
   }

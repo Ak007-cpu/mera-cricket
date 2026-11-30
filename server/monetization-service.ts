@@ -175,14 +175,83 @@ class MonetizationService {
     this.loadFromDisk();
   }
 
+  private async findLatestUploadedApk(): Promise<{ filename: string; url: string; sizeLabel: string } | null> {
+    try {
+      const apkDir = path.join(DATA_DIR, 'apk');
+      const entries = await fs.readdir(apkDir, { withFileTypes: true });
+      const apkCandidates: Array<{ filename: string; size: number; mtimeMs: number }> = [];
+
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.apk')) continue;
+        const fullPath = path.join(apkDir, entry.name);
+        try {
+          const stat = await fs.stat(fullPath);
+          if (stat.isFile() && stat.size > 0) {
+            apkCandidates.push({
+              filename: entry.name,
+              size: stat.size,
+              mtimeMs: stat.mtimeMs
+            });
+          }
+        } catch {}
+      }
+
+      if (apkCandidates.length === 0) return null;
+      apkCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      const latest = apkCandidates[0];
+      const sizeMb = `${Math.max(1, Math.round(latest.size / (1024 * 1024)))} MB`;
+      return {
+        filename: latest.filename,
+        url: `/api/app/download/${latest.filename}`,
+        sizeLabel: sizeMb
+      };
+    } catch {
+      return null;
+    }
+  }
+
   private async loadFromDisk() {
     try {
       await fs.mkdir(DATA_DIR, { recursive: true });
       const raw = await fs.readFile(MONETIZATION_FILE, 'utf-8');
       const parsed = JSON.parse(raw);
       this.config = this.mergeWithDefaults(parsed);
+
+      // Recover already-uploaded .apk from data/apk if baseline monetization.json had no broadcastSettings
+      if (!parsed?.broadcastSettings) {
+        const recoveredApk = await this.findLatestUploadedApk();
+        if (recoveredApk && this.config.broadcastSettings) {
+          this.config.broadcastSettings.appDownload = {
+            enabled: true,
+            apkUrl: recoveredApk.url,
+            version: this.config.broadcastSettings.appDownload?.version || '1.0.0'
+          };
+          this.config.broadcastSettings.sixProCricket = {
+            enabled: true,
+            apkUrl: recoveredApk.url,
+            sizeLabel: recoveredApk.sizeLabel
+          };
+          this.config.updatedAt = Date.now();
+          await this.saveToDisk();
+          console.info('[MONETIZATION] Recovered uploaded APK into broadcastSettings:', recoveredApk.url);
+        }
+      }
     } catch {
       this.config = structuredClone(DEFAULT_CONFIG);
+      const recoveredApk = await this.findLatestUploadedApk();
+      if (recoveredApk && this.config.broadcastSettings) {
+        this.config.broadcastSettings.appDownload = {
+          enabled: true,
+          apkUrl: recoveredApk.url,
+          version: '1.0.0'
+        };
+        this.config.broadcastSettings.sixProCricket = {
+          enabled: true,
+          apkUrl: recoveredApk.url,
+          sizeLabel: recoveredApk.sizeLabel
+        };
+        this.config.updatedAt = Date.now();
+      }
       await this.saveToDisk();
     }
   }

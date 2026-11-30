@@ -55,42 +55,117 @@ storage.maxOperationRetryTime = 8000;
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-let connectionTested = false;
+type FirestoreReachabilityState = 'unknown' | 'online' | 'offline';
 
-export async function testFirestoreConnection(): Promise<boolean> {
-  if (connectionTested) return true;
-  connectionTested = true;
+let reachabilityState: FirestoreReachabilityState = 'unknown';
+let activeProbePromise: Promise<boolean> | null = null;
+const reachabilityListeners = new Set<(reachable: boolean) => void>();
+
+function notifyReachabilityListeners(reachable: boolean) {
+  reachabilityListeners.forEach((listener) => {
+    try {
+      listener(reachable);
+    } catch {
+      // ignore subscriber callback error
+    }
+  });
+}
+
+function setReachability(nextState: Exclude<FirestoreReachabilityState, 'unknown'>) {
+  const prevReachable = reachabilityState === 'online';
+  const nextReachable = nextState === 'online';
+  const changed = reachabilityState === 'unknown' || prevReachable !== nextReachable;
+  reachabilityState = nextState;
+  if (changed) {
+    notifyReachabilityListeners(nextReachable);
+  }
+}
+
+export function isFirestoreReachable(): boolean {
+  return reachabilityState === 'online';
+}
+
+export function subscribeFirestoreReachability(listener: (reachable: boolean) => void): () => void {
+  reachabilityListeners.add(listener);
+  if (reachabilityState !== 'unknown') {
+    listener(reachabilityState === 'online');
+  } else {
+    listener(false);
+    void testFirestoreConnection();
+  }
+  return () => {
+    reachabilityListeners.delete(listener);
+  };
+}
+
+export async function testFirestoreConnection(forceRecheck = false): Promise<boolean> {
+  if (!forceRecheck && reachabilityState !== 'unknown') {
+    return reachabilityState === 'online';
+  }
+  if (activeProbePromise) {
+    return activeProbePromise;
+  }
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    setReachability('offline');
     return false;
   }
 
-  const probe = async () => {
-    await getDocFromServer(doc(db, 'site_config', 'monetization'));
-  };
+  const PROBE_TIMEOUT_MS = 4500;
 
-  try {
-    await probe();
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        return false;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      try {
-        await probe();
+  activeProbePromise = (async () => {
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        getDocFromServer(doc(db, 'site_config', 'monetization')),
+        new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(() => {
+            reject(new Error('firestore_probe_timeout'));
+          }, PROBE_TIMEOUT_MS);
+        })
+      ]);
+      setReachability('online');
+      return true;
+    } catch (error) {
+      const code = String((error as any)?.code || '').toLowerCase();
+      const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+      // Permission or not-found errors still prove the Firestore backend responded promptly
+      if (code === 'permission-denied' || code === 'not-found') {
+        setReachability('online');
         return true;
-      } catch (retryError) {
-        console.warn(
-          'Firebase Firestore backend unreachable right now; continuing with local/server backup:',
-          retryError instanceof Error ? retryError.message : retryError
-        );
+      }
+      console.warn(
+        'Firebase Firestore backend unreachable right now; continuing with local/server backup:',
+        error instanceof Error ? error.message : error
+      );
+      if (msg.includes('offline') || msg.includes('timeout') || code === 'unavailable' || code === 'deadline-exceeded') {
+        setReachability('offline');
         return false;
       }
+      setReachability('offline');
+      return false;
+    } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
+      activeProbePromise = null;
     }
-    return true;
-  }
+  })();
+
+  return activeProbePromise;
+}
+
+export function recheckFirestoreConnection(): Promise<boolean> {
+  return testFirestoreConnection(true);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    void recheckFirestoreConnection();
+  });
+  window.addEventListener('offline', () => {
+    setReachability('offline');
+  });
 }
 
 void testFirestoreConnection();

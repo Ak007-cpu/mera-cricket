@@ -1,6 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
-import { ADMIN_EMAIL, auth, googleProvider } from '../firebase';
+import {
+  ADMIN_EMAIL,
+  auth,
+  googleProvider,
+  isFirestoreReachable,
+  recheckFirestoreConnection,
+  subscribeFirestoreReachability
+} from '../firebase';
 import {
   BlogPost,
   ManagedPlayerProfile,
@@ -119,6 +126,7 @@ export const ContentProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [firestoreReachable, setFirestoreReachable] = useState<boolean>(() => isFirestoreReachable());
 
   const [players, setPlayers] = useState<ManagedPlayerProfile[]>(initialBackup.players);
   const [teams, setTeams] = useState<ManagedTeamProfile[]>(initialBackup.teams);
@@ -161,8 +169,50 @@ export const ContentProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => unsub();
   }, []);
 
-  // Subscribe to public Firestore collections (players, teams, news, site_config)
+  // Track whether Cloud Firestore backend is reachable before starting long-lived Watch streams
   useEffect(() => {
+    return subscribeFirestoreReachability((reachable) => {
+      setFirestoreReachable(reachable);
+    });
+  }, []);
+
+  // Always fetch Express server-backed news regardless of Firestore connectivity
+  const serverNewsRef = React.useRef<NewsItem[]>([]);
+  const firestoreNewsRef = React.useRef<NewsItem[]>([]);
+  const hasFirestoreNewsRef = React.useRef<boolean>(false);
+
+  const mergeAndSetNews = useCallback(() => {
+    const byId = new Map<string, NewsItem>();
+    serverNewsRef.current.forEach((item) => {
+      if (item?.id) byId.set(item.id, item);
+    });
+    firestoreNewsRef.current.forEach((item) => {
+      if (item?.id) byId.set(item.id, item);
+    });
+    if (!hasFirestoreNewsRef.current && byId.size === 0) return;
+    const merged = Array.from(byId.values()).sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      if (a.isBreaking !== b.isBreaking) return a.isBreaking ? -1 : 1;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+    setNews(merged);
+  }, []);
+
+  useEffect(() => {
+    fetchServerAdminNews()
+      .then((res) => {
+        if (res.news.length > 0) {
+          serverNewsRef.current = res.news;
+          mergeAndSetNews();
+        }
+      })
+      .catch(() => {});
+  }, [mergeAndSetNews]);
+
+  // Subscribe to public Firestore collections (players, teams, news, site_config) once reachable
+  useEffect(() => {
+    if (!firestoreReachable) return;
+
     const unsubPlayers = subscribeManagedPlayers(
       (list) => {
         setPlayers(list);
@@ -197,40 +247,10 @@ export const ContentProvider: React.FC<{ children: React.ReactNode }> = ({ child
       (err) => console.warn('Teams listener fallback to backup:', err)
     );
 
-    let serverNewsSnapshot: NewsItem[] = [];
-    let firestoreNewsSnapshot: NewsItem[] = [];
-    let hasFirestoreNews = false;
-
-    const mergeAndSetNews = () => {
-      const byId = new Map<string, NewsItem>();
-      serverNewsSnapshot.forEach((item) => {
-        if (item?.id) byId.set(item.id, item);
-      });
-      firestoreNewsSnapshot.forEach((item) => {
-        if (item?.id) byId.set(item.id, item);
-      });
-      if (!hasFirestoreNews && byId.size === 0) return;
-      const merged = Array.from(byId.values()).sort((a, b) => {
-        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-        if (a.isBreaking !== b.isBreaking) return a.isBreaking ? -1 : 1;
-        return (b.updatedAt || 0) - (a.updatedAt || 0);
-      });
-      setNews(merged);
-    };
-
-    fetchServerAdminNews()
-      .then((res) => {
-        if (res.news.length > 0) {
-          serverNewsSnapshot = res.news;
-          mergeAndSetNews();
-        }
-      })
-      .catch(() => {});
-
     const unsubNews = subscribeNewsItems(
       (list) => {
-        hasFirestoreNews = true;
-        firestoreNewsSnapshot = list;
+        hasFirestoreNewsRef.current = true;
+        firestoreNewsRef.current = list;
         mergeAndSetNews();
       },
       (err) => console.warn('News listener fallback to backup:', err)
@@ -257,11 +277,11 @@ export const ContentProvider: React.FC<{ children: React.ReactNode }> = ({ child
       unsubNews();
       unsubMonetization();
     };
-  }, []);
+  }, [firestoreReachable, mergeAndSetNews]);
 
   // Subscribe to Blogs (auth-aware: admins receive drafts + published; public receives published only)
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || !firestoreReachable) return;
     const unsubBlogs = subscribeBlogPosts(
       isFirebaseAdmin,
       (list) => {
@@ -270,11 +290,11 @@ export const ContentProvider: React.FC<{ children: React.ReactNode }> = ({ child
       (err) => console.warn('Blogs listener fallback to backup:', err)
     );
     return () => unsubBlogs();
-  }, [authReady, isFirebaseAdmin]);
+  }, [authReady, isFirebaseAdmin, firestoreReachable]);
 
   // Subscribe to Admin Media Library (admin-only collection)
   useEffect(() => {
-    if (!authReady || !isFirebaseAdmin) return;
+    if (!authReady || !isFirebaseAdmin || !firestoreReachable) return;
     const unsubMediaLibrary = subscribeMediaLibrary(
       isFirebaseAdmin,
       (list) => {
@@ -283,11 +303,11 @@ export const ContentProvider: React.FC<{ children: React.ReactNode }> = ({ child
       (err) => console.warn('Media library listener fallback to backup:', err)
     );
     return () => unsubMediaLibrary();
-  }, [authReady, isFirebaseAdmin]);
+  }, [authReady, isFirebaseAdmin, firestoreReachable]);
 
   // Subscribe to Admin Video Sources (admin-only collection)
   useEffect(() => {
-    if (!authReady || !isFirebaseAdmin) return;
+    if (!authReady || !isFirebaseAdmin || !firestoreReachable) return;
     const unsubVideoSources = subscribeVideoSources(
       isFirebaseAdmin,
       (list) => {
@@ -296,12 +316,13 @@ export const ContentProvider: React.FC<{ children: React.ReactNode }> = ({ child
       (err) => console.warn('Video sources listener fallback to backup:', err)
     );
     return () => unsubVideoSources();
-  }, [authReady, isFirebaseAdmin]);
+  }, [authReady, isFirebaseAdmin, firestoreReachable]);
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
     try {
       const cred = await signInWithPopup(auth, googleProvider);
+      void recheckFirestoreConnection();
       if (cred.user.email !== ADMIN_EMAIL) {
         setAuthError(
           `Signed in as ${cred.user.email}. Only ${ADMIN_EMAIL} can publish changes globally.`
@@ -528,8 +549,30 @@ export const ContentProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 : sb.winProbabilityEnabled,
             winProbabilityOverride: cb?.winProbabilityOverride || sb.winProbabilityOverride,
             obsPanels: cb?.obsPanels || sb.obsPanels,
-            appDownload: cb?.appDownload || sb.appDownload,
-            sixProCricket: cb?.sixProCricket || sb.sixProCricket,
+            appDownload:
+              sb.appDownload || cb?.appDownload
+                ? {
+                    enabled: cb?.appDownload?.enabled ?? sb.appDownload?.enabled ?? true,
+                    apkUrl:
+                      (cb?.appDownload?.apkUrl || '').trim() ||
+                      (sb.appDownload?.apkUrl || '').trim(),
+                    version:
+                      (cb?.appDownload?.version || '').trim() ||
+                      (sb.appDownload?.version || '1.0.0')
+                  }
+                : undefined,
+            sixProCricket:
+              sb.sixProCricket || cb?.sixProCricket
+                ? {
+                    enabled: cb?.sixProCricket?.enabled ?? sb.sixProCricket?.enabled ?? true,
+                    apkUrl:
+                      (cb?.sixProCricket?.apkUrl || '').trim() ||
+                      (sb.sixProCricket?.apkUrl || '').trim(),
+                    sizeLabel:
+                      (cb?.sixProCricket?.sizeLabel || '').trim() ||
+                      (sb.sixProCricket?.sizeLabel || '12 MB')
+                  }
+                : undefined,
             nextMatch: cb?.nextMatch || sb.nextMatch,
             announcement: cb?.announcement || sb.announcement,
             mobileApp: cb?.mobileApp || sb.mobileApp,

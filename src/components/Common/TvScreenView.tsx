@@ -38,6 +38,12 @@ function resolveMediaUrl(rawUrl: string): string {
   return trimmed;
 }
 
+function appendMediaQueryParam(url: string, key: string, value: string): string {
+  if (!url) return '';
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
+}
+
 function sanitizeHttpLink(rawLink?: string): string {
   const trimmed = (rawLink || '').trim();
   if (!trimmed) return '';
@@ -124,6 +130,7 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
   const [videoFallbackStage, setVideoFallbackStage] = useState<number>(0);
   const [videoAutoplayBlocked, setVideoAutoplayBlocked] = useState<boolean>(false);
   const [videoPlaybackFailed, setVideoPlaybackFailed] = useState<boolean>(false);
+  const [retryCacheBust, setRetryCacheBust] = useState<number>(0);
   const hasUserUnmutedRef = useRef<boolean>(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -292,11 +299,22 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
     if (!currentItem || effectiveMediaType !== 'video') return '';
     const trimmed = (currentItem.url || '').trim();
     const resolved = resolveMediaUrl(trimmed);
-    if (videoFallbackStage === 1 && trimmed.startsWith('/') && trimmed !== resolved) {
-      return trimmed;
+    const isLocalTvMedia = /^\/?api\/media\/tv\//i.test(trimmed) || /\/api\/media\/tv\//i.test(resolved);
+
+    let baseUrl =
+      videoFallbackStage === 1 && trimmed.startsWith('/') && trimmed !== resolved
+        ? trimmed
+        : resolved;
+
+    if (isLocalTvMedia) {
+      baseUrl = appendMediaQueryParam(baseUrl, 'v', '2');
     }
-    return resolved;
-  }, [currentItem, effectiveMediaType, videoFallbackStage]);
+    if (videoFallbackStage === 1 || retryCacheBust > 0) {
+      const bustValue = `${playNonceCounter}_${videoFallbackStage}_${retryCacheBust || 1}`;
+      baseUrl = appendMediaQueryParam(baseUrl, '_cb', bustValue);
+    }
+    return baseUrl;
+  }, [currentItem, effectiveMediaType, videoFallbackStage, playNonceCounter, retryCacheBust]);
 
   // Reset per-item video error/retry flags whenever the active item or play nonce changes
   useEffect(() => {
@@ -534,6 +552,7 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
     setVideoPlaybackFailed(false);
     setVideoAutoplayBlocked(false);
     setVideoFallbackStage(0);
+    setRetryCacheBust((n) => n + 1);
     setPlayNonceCounter((c) => c + 1);
   };
 
@@ -570,7 +589,9 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
         <div
           className={`relative w-full overflow-hidden rounded-xl sm:rounded-2xl bg-[#040916] border border-white/10 ${
             embedded
-              ? 'w-full aspect-video min-h-[280px] sm:min-h-[400px] lg:min-h-[500px] xl:min-h-[570px] flex items-center justify-center'
+              ? isMobile
+                ? 'w-full aspect-video min-h-[185px] flex items-center justify-center'
+                : 'w-full aspect-video min-h-[280px] sm:min-h-[400px] lg:min-h-[500px] xl:min-h-[570px] flex items-center justify-center'
               : showingAd
               ? isMobile
                 ? 'aspect-video min-h-[220px]'

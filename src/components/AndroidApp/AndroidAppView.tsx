@@ -22,6 +22,7 @@ import { useCricketAudio } from '../../hooks/useCricketAudio';
 import { useSecretAdminGesture } from '../../hooks/useSecretAdminGesture';
 import { getTargetChaseMetrics } from '../../utils/matchAnalytics';
 import { diagnoseHtmlVideoElement } from '../../utils/videoDiagnostics';
+import { parseYouTubeEmbedUrl } from '../Broadcast/BroadcastView';
 import {
   RotateCw,
   Radio,
@@ -283,15 +284,66 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
   const [selectedBlog, setSelectedBlog] = useState<BlogPost | null>(null);
   const [isScorecardOpen, setIsScorecardOpen] = useState(false);
   const [newsIdx, setNewsIdx] = useState(0);
+  const [isTvAdPlaying, setIsTvAdPlaying] = useState(false);
 
   const lastVibratedKeyRef = useRef<number | null>(null);
   const secretGestureProps = useSecretAdminGesture(onSecretAdminTrigger);
-  const holdScreen = monetization?.broadcastSettings?.holdScreen;
-  const tvScreen = monetization?.broadcastSettings?.tvScreen;
+  const rawHoldScreen = monetization?.broadcastSettings?.holdScreen;
+  const rawTvScreen = monetization?.broadcastSettings?.tvScreen;
   const announcement = monetization?.broadcastSettings?.announcement;
   const mobileCfg = monetization?.broadcastSettings?.mobileApp;
   const appDownload = monetization?.broadcastSettings?.appDownload;
   const sixProCricket = monetization?.broadcastSettings?.sixProCricket;
+
+  const holdScreen = useMemo(() => {
+    if (!rawHoldScreen) return rawHoldScreen;
+    const rawUrls = Array.isArray(rawHoldScreen.videoUrls) ? rawHoldScreen.videoUrls : [];
+    const normalizedUrls = rawUrls
+      .map((u, idx) => parseYouTubeEmbedUrl(u, `mobile.holdScreen.videoUrls[${idx}]`).embedUrl)
+      .filter((u): u is string => Boolean(u));
+    return {
+      ...rawHoldScreen,
+      videoUrls: normalizedUrls
+    };
+  }, [rawHoldScreen]);
+
+  const tvScreen = useMemo(() => {
+    if (!rawTvScreen) return rawTvScreen;
+    const rawPlaylist = Array.isArray(rawTvScreen.playlist) ? rawTvScreen.playlist : [];
+    const normalizedPlaylist = rawPlaylist
+      .map((item) => {
+        if (!item || typeof item.url !== 'string') return null;
+        const trimmedUrl = item.url.trim();
+        if (!trimmedUrl) return null;
+        const isYouTubeCandidate =
+          item.mediaType === 'youtube' ||
+          /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(trimmedUrl);
+        if (isYouTubeCandidate) {
+          const parsedYt = parseYouTubeEmbedUrl(trimmedUrl, `mobile.tvScreen.playlist[${item.id}]`);
+          if (!parsedYt.embedUrl) return null;
+          return {
+            ...item,
+            mediaType: 'youtube' as const,
+            url: parsedYt.embedUrl
+          };
+        }
+        if (item.mediaType === 'embed' && /^(javascript|vbscript|data):/i.test(trimmedUrl)) {
+          return null;
+        }
+        return {
+          ...item,
+          url: trimmedUrl
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+    return {
+      ...rawTvScreen,
+      playlist: normalizedPlaylist
+    };
+  }, [rawTvScreen]);
+
+  const tvFullScreenTakeover = Boolean(tvScreen?.enabled && tvScreen?.fullScreenTakeover);
 
   const mobileAdsEnabled = Boolean(monetization?.adsEnabled) && (mobileCfg?.adsEnabled !== false);
   const mobileSponsorEnabled = Boolean(monetization?.sponsor?.enabled) && (mobileCfg?.sponsorEnabled !== false);
@@ -344,7 +396,7 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
     match,
     activeBallEvent,
     soundSettings: monetization?.broadcastSettings?.soundSettings,
-    suppressForAdOrHold: Boolean(!match || tvScreen?.enabled || holdScreen?.active)
+    suppressForAdOrHold: Boolean(!match || holdScreen?.active || tvFullScreenTakeover || isTvAdPlaying)
   });
 
   // Subtle haptic vibration ONLY on Four, Six, and Wicket (respects reduced-motion)
@@ -739,75 +791,8 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
     </>
   );
 
-  // Admin-Controlled TV SCREEN overrides live score across Mobile viewers (sync stays active in background)
-  if (tvScreen?.enabled) {
-    return (
-      <div className="relative h-[100dvh] max-h-[100dvh] w-full max-w-md mx-auto overflow-hidden bg-slate-100 dark:bg-[#030712] text-slate-950 dark:text-white flex flex-col justify-between px-3 pt-2.5 pb-16 select-none gap-2">
-        <div aria-hidden="true" {...secretGestureProps} className="absolute top-0 left-0 w-16 h-16 z-30" />
-        <div className="relative z-20 flex items-center justify-between gap-2 shrink-0">
-          {mobileBrandBadge ? (
-            <span className="px-2.5 py-1 rounded-full bg-white dark:bg-white/[0.06] border border-slate-300 dark:border-white/15 text-[10px] font-score font-bold text-slate-900 dark:text-slate-200 truncate shadow-xs">
-              {mobileBrandBadge}
-            </span>
-          ) : (
-            <span />
-          )}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <ThemeToggleButton variant="mobile" />
-            <AppDownloadButton
-              variant="mini"
-              config={appDownload}
-              siteName={monetization?.siteName}
-            />
-            <button
-              type="button"
-              onClick={() => openHubTab(mobileNewsPageEnabled ? 'news' : 'info')}
-              aria-label="Open Hub"
-              className="h-[34px] px-2.5 rounded-xl bg-white dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] border border-slate-300 dark:border-white/15 flex items-center gap-1 text-[11px] font-bold text-amber-800 dark:text-amber-200 transition shadow-xs"
-            >
-              <LayoutGrid className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300" />
-              <span>Hub</span>
-            </button>
-            {onSwitchToBroadcast && (
-              <button
-                type="button"
-                onClick={onSwitchToBroadcast}
-                aria-label="Switch to Broadcast TV Mode"
-                className="h-[34px] px-2.5 rounded-xl bg-white dark:bg-white/[0.08] hover:bg-slate-200 dark:hover:bg-white/[0.15] border border-slate-300 dark:border-white/15 flex items-center gap-1 text-[11px] font-bold text-sky-800 dark:text-sky-200 transition shadow-xs"
-              >
-                <Tv className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                <span>TV</span>
-              </button>
-            )}
-          </div>
-        </div>
-        {renderAnnouncementOrTicker()}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[140%] h-72 rounded-full blur-3xl animate-stadium-glow"
-          style={{
-            background: isDark
-              ? 'radial-gradient(circle, rgba(56,189,248,0.2) 0%, transparent 70%)'
-              : 'radial-gradient(circle, rgba(14,165,233,0.12) 0%, transparent 70%)'
-          }}
-        />
-        <div className="relative z-10 w-full flex-1 flex items-center min-h-0">
-          <TvScreenView
-            tvScreen={tvScreen}
-            nextMatch={monetization?.broadcastSettings?.nextMatch}
-            variant="mobile"
-            onVideoPlaybackError={checkMobileVideoStatus}
-          />
-        </div>
-        {renderMobileMonetizationStrip()}
-        <SixProCricketBanner variant="mobile" config={sixProCricket} />
-        {renderHubAndScorecardModals()}
-      </div>
-    );
-  }
-
-  // Admin-Controlled HOLD SCREEN overrides live score across Mobile viewers (sync stays active in background)
-  if (holdScreen?.active) {
+  // Admin-Controlled HOLD SCREEN overrides live score across Mobile viewers unless TV full-screen takeover is active
+  if (!tvFullScreenTakeover && holdScreen?.active) {
     return (
       <div className="relative h-[100dvh] max-h-[100dvh] w-full max-w-md mx-auto overflow-hidden bg-slate-100 dark:bg-[#030712] text-slate-950 dark:text-white flex flex-col justify-between px-3 pt-2.5 pb-16 select-none gap-2">
         <div aria-hidden="true" {...secretGestureProps} className="absolute top-0 left-0 w-16 h-16 z-30" />
@@ -872,8 +857,8 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
     );
   }
 
-  // Standby Screen when no live match is active (TV Frame + Bat & Ball / Playlist + Game Banner)
-  if (!match) {
+  // Full-screen TV View ONLY when there is no active live match OR Admin explicitly enabled Full-Screen TV Takeover
+  if (!match || tvFullScreenTakeover) {
     return (
       <div className="relative h-[100dvh] max-h-[100dvh] w-full max-w-md mx-auto overflow-y-auto overflow-x-hidden bg-slate-100 dark:bg-[#030712] text-slate-950 dark:text-white flex flex-col justify-between px-3 pt-2.5 pb-16 select-none gap-2">
         <div aria-hidden="true" {...secretGestureProps} className="absolute top-0 left-0 w-16 h-16 z-30" />
@@ -932,6 +917,7 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
             tvScreen={tvScreen}
             nextMatch={monetization?.broadcastSettings?.nextMatch}
             variant="mobile"
+            hasLiveMatch={Boolean(match && match.gameState !== 'scheduled')}
             onVideoPlaybackError={checkMobileVideoStatus}
           />
         </div>
@@ -1253,8 +1239,22 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
         </div>
       </section>
 
-      {/* 3. TOP-DOWN ANIMATED PITCH & BALL ARENA */}
-      <MobilePitchAnimation event={activeBallEvent} battingColor={teamTheme.accentHex} />
+      {/* 3. EMBEDDED TV VIDEO SCREEN (when ON) OR TOP-DOWN ANIMATED PITCH & BALL ARENA */}
+      {tvScreen?.enabled || match.gameState === 'scheduled' ? (
+        <section aria-label="Live Broadcast Screen" className="relative z-10 w-full shrink-0">
+          <TvScreenView
+            tvScreen={tvScreen}
+            nextMatch={monetization?.broadcastSettings?.nextMatch}
+            variant="mobile"
+            embedded
+            hasLiveMatch={match.gameState !== 'scheduled'}
+            onAdPlaybackChange={setIsTvAdPlaying}
+            onVideoPlaybackError={checkMobileVideoStatus}
+          />
+        </section>
+      ) : (
+        <MobilePitchAnimation event={activeBallEvent} battingColor={teamTheme.accentHex} />
+      )}
 
       {/* 4. BIG HD PLAYER PHOTOS (50%+ LARGER: size="xl" 88px) IN 3-COLUMN CARDS */}
       <section aria-label="Active Players" className="relative z-10 grid grid-cols-3 gap-2 shrink-0">
