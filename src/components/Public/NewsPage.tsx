@@ -5,10 +5,13 @@ import { buildApiUrl } from '../../services/api';
 import { ThemeToggleButton } from '../Common/ThemeToggleButton';
 import { ArrowLeft, BookOpen, Newspaper, Pin, Radio, X } from 'lucide-react';
 
+import { LegalPageType } from '../Legal/LegalPages';
+
 interface NewsPageProps {
   siteName?: string;
   onBackToBroadcast: () => void;
   onOpenBlog: () => void;
+  onOpenLegalPage?: (page: LegalPageType) => void;
 }
 
 const FILTER_OPTIONS: Array<'All' | NewsCategory> = [
@@ -29,7 +32,12 @@ function resolveFeaturedImage(item: NewsItem): string {
   return raw;
 }
 
-export const NewsPage: React.FC<NewsPageProps> = ({ siteName = 'Live Cricket HD', onBackToBroadcast, onOpenBlog }) => {
+export const NewsPage: React.FC<NewsPageProps> = ({
+  siteName = 'Live Cricket HD',
+  onBackToBroadcast,
+  onOpenBlog,
+  onOpenLegalPage
+}) => {
   const { news } = useContent();
   const [filter, setFilter] = useState<'All' | NewsCategory>('All');
   const [selectedArticle, setSelectedArticle] = useState<NewsItem | null>(null);
@@ -271,6 +279,29 @@ export const NewsPage: React.FC<NewsPageProps> = ({ siteName = 'Live Cricket HD'
           </div>
         </div>
       )}
+
+      <footer className="border-t border-slate-300 dark:border-slate-800 bg-white/70 dark:bg-slate-950/70 py-4 px-4 sm:px-6 text-xs text-slate-600 dark:text-slate-400">
+        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+          <span>{siteName} News Desk</span>
+          <nav className="flex items-center flex-wrap gap-4 font-medium">
+            {(['about', 'privacy', 'terms', 'contact'] as LegalPageType[]).map((p) => (
+              <a
+                key={p}
+                href={`?page=${p}`}
+                onClick={(e) => {
+                  if (onOpenLegalPage) {
+                    e.preventDefault();
+                    onOpenLegalPage(p);
+                  }
+                }}
+                className="hover:text-slate-950 dark:hover:text-white capitalize transition-colors"
+              >
+                {p === 'about' ? 'About Us' : p === 'privacy' ? 'Privacy Policy' : p}
+              </a>
+            ))}
+          </nav>
+        </div>
+      </footer>
     </div>
   );
 };

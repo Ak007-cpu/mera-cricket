@@ -5,18 +5,22 @@ import { ThemeToggleButton } from '../Common/ThemeToggleButton';
 import { ArticleRenderer } from './ArticleRenderer';
 import { ArrowLeft, ArrowRight, BookOpen, Calendar, Newspaper } from 'lucide-react';
 
+import { LegalPageType } from '../Legal/LegalPages';
+
 interface BlogListPageProps {
   siteName?: string;
   onSelectArticle: (slugOrId: string) => void;
   onBackToBroadcast: () => void;
   onOpenNews: () => void;
+  onOpenLegalPage?: (page: LegalPageType) => void;
 }
 
 export const BlogListPage: React.FC<BlogListPageProps> = ({
   siteName = 'Live Cricket HD',
   onSelectArticle,
   onBackToBroadcast,
-  onOpenNews
+  onOpenNews,
+  onOpenLegalPage
 }) => {
   const { publishedBlogs } = useContent();
 
@@ -142,6 +146,29 @@ export const BlogListPage: React.FC<BlogListPageProps> = ({
           </div>
         )}
       </main>
+
+      <footer className="border-t border-slate-300 dark:border-slate-800 bg-white/70 dark:bg-slate-950/70 py-4 px-4 sm:px-6 text-xs text-slate-600 dark:text-slate-400">
+        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+          <span>{siteName} Editorial Blog</span>
+          <nav className="flex items-center flex-wrap gap-4 font-medium">
+            {(['about', 'privacy', 'terms', 'contact'] as LegalPageType[]).map((p) => (
+              <a
+                key={p}
+                href={`?page=${p}`}
+                onClick={(e) => {
+                  if (onOpenLegalPage) {
+                    e.preventDefault();
+                    onOpenLegalPage(p);
+                  }
+                }}
+                className="hover:text-slate-950 dark:hover:text-white capitalize transition-colors"
+              >
+                {p === 'about' ? 'About Us' : p === 'privacy' ? 'Privacy Policy' : p}
+              </a>
+            ))}
+          </nav>
+        </div>
+      </footer>
     </div>
   );
 };
@@ -151,13 +178,15 @@ interface BlogArticlePageProps {
   siteName?: string;
   onBackToBlogList: () => void;
   onBackToBroadcast: () => void;
+  onOpenLegalPage?: (page: LegalPageType) => void;
 }
 
 export const BlogArticlePage: React.FC<BlogArticlePageProps> = ({
   articleSlugOrId,
   siteName = 'Live Cricket HD',
   onBackToBlogList,
-  onBackToBroadcast
+  onBackToBroadcast,
+  onOpenLegalPage
 }) => {
   const { publishedBlogs } = useContent();
 
@@ -244,6 +273,29 @@ export const BlogArticlePage: React.FC<BlogArticlePageProps> = ({
           </article>
         )}
       </main>
+
+      <footer className="border-t border-slate-300 dark:border-slate-800 bg-white/70 dark:bg-slate-950/70 py-4 px-4 sm:px-6 text-xs text-slate-600 dark:text-slate-400">
+        <div className="max-w-3xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+          <span>{siteName} Cricket Analysis</span>
+          <nav className="flex items-center flex-wrap gap-4 font-medium">
+            {(['about', 'privacy', 'terms', 'contact'] as LegalPageType[]).map((p) => (
+              <a
+                key={p}
+                href={`?page=${p}`}
+                onClick={(e) => {
+                  if (onOpenLegalPage) {
+                    e.preventDefault();
+                    onOpenLegalPage(p);
+                  }
+                }}
+                className="hover:text-slate-950 dark:hover:text-white capitalize transition-colors"
+              >
+                {p === 'about' ? 'About Us' : p === 'privacy' ? 'Privacy Policy' : p}
+              </a>
+            ))}
+          </nav>
+        </div>
+      </footer>
     </div>
   );
 };

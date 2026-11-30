@@ -19,6 +19,7 @@ import { viewerTracker } from './server/viewer-tracker';
 import { cricketNewsService } from './server/cricket-news-service';
 import { aiNewsStudioService } from './server/ai-news-studio-service';
 import { buildAdsTxtContent } from './src/utils/adsense';
+import { DEFAULT_EDITORIAL_BLOGS } from './src/data/editorialBlogs';
 
 // Global unhandled error guards so network blips never crash the Node process
 process.on('uncaughtException', (err) => {
@@ -270,6 +271,65 @@ app.get('/ads.txt', (_req: Request, res: Response) => {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   return res.send(buildAdsTxtContent(cfg.adsensePublisherId, cfg.adsTxtCustomLines));
+});
+
+// Search engine & AdSense crawler robots.txt
+app.get('/robots.txt', (req: Request, res: Response) => {
+  const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
+  const host = req.get('host') || 'localhost:3000';
+  const origin = `${proto.split(',')[0].trim()}://${host}`;
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  return res.send(
+    `User-agent: *\nAllow: /\nDisallow: /api/admin/\n\nSitemap: ${origin}/sitemap.xml\n`
+  );
+});
+
+// Dynamic XML sitemap covering public pages & all editorial blog articles
+app.get('/sitemap.xml', (req: Request, res: Response) => {
+  const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
+  const host = req.get('host') || 'localhost:3000';
+  const origin = `${proto.split(',')[0].trim()}://${host}`;
+
+  const escapeXml = (str: string) =>
+    str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+  const urls: Array<{ loc: string; priority: string; changefreq: string; lastmod?: string }> = [
+    { loc: `${origin}/`, priority: '1.0', changefreq: 'always' },
+    { loc: `${origin}/?page=news`, priority: '0.9', changefreq: 'hourly' },
+    { loc: `${origin}/?page=blog`, priority: '0.9', changefreq: 'daily' },
+    { loc: `${origin}/?page=about`, priority: '0.6', changefreq: 'monthly' },
+    { loc: `${origin}/?page=privacy`, priority: '0.5', changefreq: 'monthly' },
+    { loc: `${origin}/?page=terms`, priority: '0.5', changefreq: 'monthly' },
+    { loc: `${origin}/?page=contact`, priority: '0.5', changefreq: 'monthly' }
+  ];
+
+  for (const post of DEFAULT_EDITORIAL_BLOGS) {
+    urls.push({
+      loc: `${origin}/?page=blog&article=${encodeURIComponent(post.slug || post.id)}`,
+      priority: '0.8',
+      changefreq: 'weekly',
+      lastmod: post.publishedAt
+    });
+  }
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls
+    .map(
+      (u) =>
+        `  <url>\n    <loc>${escapeXml(u.loc)}</loc>${
+          u.lastmod ? `\n    <lastmod>${escapeXml(u.lastmod)}</lastmod>` : ''
+        }\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
+    )
+    .join('\n')}\n</urlset>\n`;
+
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  return res.send(xml);
 });
 
 // Public Admin-saved News & Cricket Feed Settings
@@ -2396,7 +2456,11 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    const dirDistPath = path.resolve(__dirname, 'dist');
+    const cwdDistPath = path.resolve(process.cwd(), 'dist');
+    const distPath = fsSync.existsSync(path.join(dirDistPath, 'index.html'))
+      ? dirDistPath
+      : cwdDistPath;
     const indexHtmlPath = path.resolve(distPath, 'index.html');
     app.use(express.static(distPath));
 

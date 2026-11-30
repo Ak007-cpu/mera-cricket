@@ -64,7 +64,7 @@ function getInitialPublicRoute(): { page: PublicPageType | null; article: string
   const params = new URLSearchParams(window.location.search);
   const p = params.get('page')?.toLowerCase();
   const article = params.get('article');
-  if (p === 'privacy' || p === 'terms' || p === 'contact' || p === 'news' || p === 'blog') {
+  if (p === 'about' || p === 'privacy' || p === 'terms' || p === 'contact' || p === 'news' || p === 'blog') {
     return { page: p, article: p === 'blog' ? article : null };
   }
   return { page: null, article: null };
@@ -381,13 +381,14 @@ export default function App() {
     });
   }, [currentView, effectiveMonetization]);
 
-  // Public Standalone Pages (?page=news, ?page=blog, ?page=privacy|terms|contact)
+  // Public Standalone Pages (?page=news, ?page=blog, ?page=about|privacy|terms|contact)
   if (currentView === 'broadcast' && publicRoute.page === 'news') {
     return (
       <NewsPage
         siteName={effectiveMonetization?.siteName}
         onBackToBroadcast={() => navigatePublicPage(null)}
         onOpenBlog={() => navigatePublicPage('blog')}
+        onOpenLegalPage={navigateLegalPage}
       />
     );
   }
@@ -400,6 +401,7 @@ export default function App() {
           siteName={effectiveMonetization?.siteName}
           onBackToBlogList={() => navigatePublicPage('blog', null)}
           onBackToBroadcast={() => navigatePublicPage(null)}
+          onOpenLegalPage={navigateLegalPage}
         />
       );
     }
@@ -409,13 +411,17 @@ export default function App() {
         onSelectArticle={(slugOrId) => navigatePublicPage('blog', slugOrId)}
         onBackToBroadcast={() => navigatePublicPage(null)}
         onOpenNews={() => navigatePublicPage('news')}
+        onOpenLegalPage={navigateLegalPage}
       />
     );
   }
 
   if (
     currentView === 'broadcast' &&
-    (publicRoute.page === 'privacy' || publicRoute.page === 'terms' || publicRoute.page === 'contact')
+    (publicRoute.page === 'about' ||
+      publicRoute.page === 'privacy' ||
+      publicRoute.page === 'terms' ||
+      publicRoute.page === 'contact')
   ) {
     return (
       <LegalPages

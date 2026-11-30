@@ -1,8 +1,8 @@
 import React from 'react';
 import { ThemeToggleButton } from '../Common/ThemeToggleButton';
-import { ArrowLeft, ShieldCheck, FileText, Mail, Cookie, Globe } from 'lucide-react';
+import { ArrowLeft, ShieldCheck, FileText, Mail, Cookie, Globe, Info } from 'lucide-react';
 
-export type LegalPageType = 'privacy' | 'terms' | 'contact';
+export type LegalPageType = 'about' | 'privacy' | 'terms' | 'contact';
 
 interface LegalPagesProps {
   page: LegalPageType;
@@ -31,6 +31,16 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
           </button>
 
           <nav className="flex items-center gap-1.5 text-xs flex-wrap">
+            <button
+              onClick={() => onNavigatePage('about')}
+              className={`px-3 py-1.5 rounded-lg font-semibold transition-colors ${
+                page === 'about'
+                  ? 'bg-slate-900 text-white border border-slate-900 dark:bg-slate-800 dark:border-slate-700'
+                  : 'text-slate-700 hover:text-slate-950 dark:text-slate-400 dark:hover:text-white'
+              }`}
+            >
+              About Us
+            </button>
             <button
               onClick={() => onNavigatePage('privacy')}
               className={`px-3 py-1.5 rounded-lg font-semibold transition-colors ${
@@ -68,6 +78,51 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
 
       {/* Main Content */}
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8">
+        {page === 'about' && (
+          <article className="bg-white dark:bg-slate-900/80 border border-slate-300 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-md dark:shadow-2xl space-y-6">
+            <div className="flex items-center gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+              <div className="p-2.5 rounded-xl bg-sky-100 dark:bg-sky-500/15 text-sky-700 dark:text-sky-400 border border-sky-300 dark:border-sky-500/30">
+                <Info className="w-6 h-6" />
+              </div>
+              <div>
+                <h1 className="text-2xl sm:text-3xl font-black text-slate-950 dark:text-white tracking-tight">
+                  About {siteName}
+                </h1>
+                <p className="text-xs text-slate-600 dark:text-slate-400 font-mono mt-0.5">
+                  Real-Time Cricket Broadcast, Match Analytics &amp; Editorial Coverage
+                </p>
+              </div>
+            </div>
+
+            <section className="space-y-2 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              <h2 className="text-base font-bold text-slate-950 dark:text-white">Our Mission</h2>
+              <p>
+                <strong>{siteName}</strong> is an independent digital cricket platform dedicated to delivering fast, clean, ball-by-ball live scoreboards, win-probability tracking, match commentary, and in-depth cricket analysis for fans worldwide.
+              </p>
+            </section>
+
+            <section className="space-y-2 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              <h2 className="text-base font-bold text-slate-950 dark:text-white">What We Publish</h2>
+              <ul className="list-disc pl-5 space-y-1.5">
+                <li><strong>Live Match Centre:</strong> Ball-by-ball scorecards, current partnerships, bowler spells, run-rate progression charts, and target calculations.</li>
+                <li><strong>Editorial Blog &amp; Tactical Guides:</strong> Original explainers covering DLS rain rules, Net Run Rate math, Powerplay and death-over tactics, pitch reading, and format comparisons.</li>
+                <li><strong>Cricket News &amp; Briefings:</strong> Timely coverage across international tours, ICC tournaments, and global franchise leagues.</li>
+              </ul>
+            </section>
+
+            <section className="space-y-2 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              <h2 className="text-base font-bold text-slate-950 dark:text-white">Editorial Standards &amp; Transparency</h2>
+              <p>
+                All match analytics and educational cricket guides on {siteName} are prepared for informational and sports entertainment purposes. We continuously verify live match data and welcome reader feedback, corrections, or partnership inquiries at{' '}
+                <a href={`mailto:${contactEmail}`} className="text-blue-700 dark:text-blue-400 underline">
+                  {contactEmail}
+                </a>
+                .
+              </p>
+            </section>
+          </article>
+        )}
+
         {page === 'privacy' && (
           <article className="bg-white dark:bg-slate-900/80 border border-slate-300 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-md dark:shadow-2xl space-y-6">
             <div className="flex items-center gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">

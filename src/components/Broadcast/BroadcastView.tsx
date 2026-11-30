@@ -857,6 +857,18 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
               Blog
             </a>
             <a
+              href="?page=about"
+              onClick={(e) => {
+                if (onOpenLegalPage) {
+                  e.preventDefault();
+                  onOpenLegalPage('about');
+                }
+              }}
+              className="hover:text-slate-950 dark:hover:text-white transition-colors"
+            >
+              About
+            </a>
+            <a
               href="?page=privacy"
               onClick={(e) => {
                 if (onOpenLegalPage) {
@@ -993,6 +1005,18 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
               className="hover:text-amber-700 dark:hover:text-amber-300 transition-colors"
             >
               Blog
+            </a>
+            <a
+              href="?page=about"
+              onClick={(e) => {
+                if (onOpenLegalPage) {
+                  e.preventDefault();
+                  onOpenLegalPage('about');
+                }
+              }}
+              className="hover:text-slate-950 dark:hover:text-white transition-colors"
+            >
+              About
             </a>
             <a
               href="?page=privacy"
@@ -1186,6 +1210,18 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
               className="hover:text-amber-700 dark:hover:text-amber-300 transition-colors"
             >
               Blog
+            </a>
+            <a
+              href="?page=about"
+              onClick={(e) => {
+                if (onOpenLegalPage) {
+                  e.preventDefault();
+                  onOpenLegalPage('about');
+                }
+              }}
+              className="hover:text-slate-950 dark:hover:text-white transition-colors"
+            >
+              About
             </a>
             <a
               href="?page=privacy"
@@ -2033,6 +2069,18 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
             className="hover:text-amber-700 dark:hover:text-amber-300 transition-colors"
           >
             Blog
+          </a>
+          <a
+            href="?page=about"
+            onClick={(e) => {
+              if (onOpenLegalPage) {
+                e.preventDefault();
+                onOpenLegalPage('about');
+              }
+            }}
+            className="hover:text-slate-950 dark:hover:text-white transition-colors"
+          >
+            About
           </a>
           <a
             href="?page=privacy"

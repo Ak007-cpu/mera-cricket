@@ -34,6 +34,7 @@ import {
   saveStoredTeamFlag
 } from '../utils/mediaStorage';
 import { fetchServerAdminNews } from '../services/api';
+import { DEFAULT_EDITORIAL_BLOGS, DEFAULT_EDITORIAL_NEWS } from '../data/editorialBlogs';
 
 const BACKUP_STORAGE_KEY = 'live_cricket_cms_backup_v1';
 
@@ -130,7 +131,9 @@ export const ContentProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const [players, setPlayers] = useState<ManagedPlayerProfile[]>(initialBackup.players);
   const [teams, setTeams] = useState<ManagedTeamProfile[]>(initialBackup.teams);
-  const [news, setNews] = useState<NewsItem[]>(initialBackup.news);
+  const [news, setNews] = useState<NewsItem[]>(() =>
+    initialBackup.news.length > 0 ? initialBackup.news : DEFAULT_EDITORIAL_NEWS
+  );
   const [blogs, setBlogs] = useState<BlogPost[]>(initialBackup.blogs);
   const [mediaLibrary, setMediaLibrary] = useState<MediaLibraryItem[]>(initialBackup.mediaLibrary);
   const [videoSources, setVideoSources] = useState<VideoSourceConfig[]>(initialBackup.videoSources);
@@ -183,13 +186,15 @@ export const ContentProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const mergeAndSetNews = useCallback(() => {
     const byId = new Map<string, NewsItem>();
+    DEFAULT_EDITORIAL_NEWS.forEach((item) => {
+      if (item?.id) byId.set(item.id, item);
+    });
     serverNewsRef.current.forEach((item) => {
       if (item?.id) byId.set(item.id, item);
     });
     firestoreNewsRef.current.forEach((item) => {
       if (item?.id) byId.set(item.id, item);
     });
-    if (!hasFirestoreNewsRef.current && byId.size === 0) return;
     const merged = Array.from(byId.values()).sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
       if (a.isBreaking !== b.isBreaking) return a.isBreaking ? -1 : 1;
@@ -610,10 +615,19 @@ export const ContentProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [news]
   );
 
-  const publishedBlogs = useMemo(
-    () => blogs.filter((post) => post.status === 'published'),
-    [blogs]
-  );
+  const publishedBlogs = useMemo(() => {
+    const adminPublished = blogs.filter((post) => post.status === 'published');
+    const seenSlugs = new Set(adminPublished.map((p) => (p.slug || p.id).toLowerCase()));
+    const merged = [...adminPublished];
+    for (const editorial of DEFAULT_EDITORIAL_BLOGS) {
+      const key = (editorial.slug || editorial.id).toLowerCase();
+      if (!seenSlugs.has(key)) {
+        seenSlugs.add(key);
+        merged.push(editorial);
+      }
+    }
+    return merged;
+  }, [blogs]);
 
   // Local backup helper mutators
   const upsertBackupPlayer = useCallback((p: ManagedPlayerProfile) => {
