@@ -14,8 +14,13 @@ interface NewsPageProps {
   onOpenLegalPage?: (page: LegalPageType) => void;
 }
 
-const FILTER_OPTIONS: Array<'All' | NewsCategory> = [
+type NewsPageFilter = 'All' | 'ODI' | 'T20' | 'Test' | NewsCategory;
+
+const FILTER_OPTIONS: NewsPageFilter[] = [
   'All',
+  'ODI',
+  'T20',
+  'Test',
   'International',
   'Domestic',
   'ICC',
@@ -24,6 +29,21 @@ const FILTER_OPTIONS: Array<'All' | NewsCategory> = [
   'Transfer',
   'General'
 ];
+
+function matchesNewsPageFilter(item: NewsItem, filter: NewsPageFilter): boolean {
+  if (filter === 'All') return true;
+  if (filter === 'ODI' || filter === 'T20' || filter === 'Test') {
+    const haystack = `${item.title} ${item.description} ${item.body || ''} ${item.category}`;
+    if (filter === 'ODI') {
+      return /\b(odi|odis|one-day|one day|50-over|50 over|champions trophy|world cup)\b/i.test(haystack);
+    }
+    if (filter === 'T20') {
+      return /\b(t20|t20i|t20s|twenty20|psl|ipl|bbl|sa20|cpl|bpl|ilt20|mlc|powerplay|franchise|super over)\b/i.test(haystack);
+    }
+    return /\b(test|tests|test match|wtc|world test championship|red-ball|red ball|ashes|five-day|first-class|day [1-5])\b/i.test(haystack);
+  }
+  return item.category === filter;
+}
 
 function resolveFeaturedImage(item: NewsItem): string {
   const raw = (item.featuredImageUrl || item.imageUrl || '').trim();
@@ -39,10 +59,10 @@ export const NewsPage: React.FC<NewsPageProps> = ({
   onOpenLegalPage
 }) => {
   const { news } = useContent();
-  const [filter, setFilter] = useState<'All' | NewsCategory>('All');
+  const [filter, setFilter] = useState<NewsPageFilter>('All');
   const [selectedArticle, setSelectedArticle] = useState<NewsItem | null>(null);
 
-  const filteredNews = filter === 'All' ? news : news.filter((item) => item.category === filter);
+  const filteredNews = news.filter((item) => matchesNewsPageFilter(item, filter));
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-[#030712] text-slate-950 dark:text-slate-100 flex flex-col">

@@ -1062,7 +1062,7 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
 
   const hasLiveCricketMatch = Boolean(displayMatch && displayMatch.gameState !== 'scheduled');
   const aiNewsAutoSwitch = Boolean(
-    (aiNewsConfig?.enabled ?? true) && (aiNewsConfig?.autoSwitchOnNoMatch ?? true)
+    (aiNewsConfig?.enabled ?? false) && (aiNewsConfig?.autoSwitchOnNoMatch ?? true)
   );
   const hasManualTvPlaylist = Boolean(
     tvScreen?.enabled && !tvScreen?.playbackStopped && (tvScreen?.playlist?.length || 0) > 0

@@ -647,5 +647,31 @@ export const DEFAULT_EDITORIAL_NEWS: NewsItem[] = [
     isBreaking: false,
     createdAt: 1795600000000,
     updatedAt: 1795600000000
+  },
+  {
+    id: 'editorial_news_odi_50over_middle_overs',
+    title: 'ODI Tactics Watch: How Two New Balls Shape 50-Over Scoring & Death Accelerations',
+    description:
+      'One-day international teams are targeting 330+ totals by keeping wickets intact through overs 11–35 before launching late.',
+    body: `Modern ODI cricket continues to evolve around the two-new-ball rule, which reduces late reverse swing while rewarding sharp strike rotation through middle overs.\n\nLeading 50-over sides now aim for a steady 5.5–6.0 runs per over up to over 35 with seven wickets in hand, setting up 95+ runs in the final ten overs of an ODI innings.`,
+    date: '2026-11-23',
+    category: 'International',
+    pinned: false,
+    isBreaking: false,
+    createdAt: 1795520000000,
+    updatedAt: 1795520000000
+  },
+  {
+    id: 'editorial_news_wtc_test_red_ball_tactics',
+    title: 'World Test Championship Report: Red-Ball Seam & Fourth-Innings Spin Define Tight Tests',
+    description:
+      'WTC standings tighten as five-day Test matches reward disciplined fourth-stump bowling lines and aggressive declaration timing.',
+    body: `Across the current World Test Championship cycle, red-ball Test matches have produced fewer draws and thrilling Day 4 and Day 5 finishes.\n\nCaptains are backing aggressive field settings, early reverse swing spells, and specialist fourth-innings spinners to force Test victories away from home.`,
+    date: '2026-11-22',
+    category: 'ICC',
+    pinned: false,
+    isBreaking: false,
+    createdAt: 1795440000000,
+    updatedAt: 1795440000000
   }
 ];

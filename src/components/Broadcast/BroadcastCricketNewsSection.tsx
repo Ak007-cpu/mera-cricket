@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { CricketNewsSettings, FetchedCricketNewsItem, NewsCategory } from '../../types/cricket';
 import { useContent } from '../../context/ContentContext';
 import { buildApiUrl, fetchPublicCricketNewsFeed } from '../../services/api';
-import { ArrowRight, ExternalLink, Newspaper, Pin, Radio, User, X } from 'lucide-react';
+import { ArrowRight, ExternalLink, Newspaper, Pin, Radio, Search, User, X } from 'lucide-react';
 
 interface BroadcastCricketNewsSectionProps {
   onOpenNews?: () => void;
@@ -26,6 +26,47 @@ interface DisplayNewsCard {
   isAdminPublished: boolean;
 }
 
+export type CricketNewsFilter = 'Latest' | 'ODI' | 'T20' | 'Test' | 'Breaking';
+
+const NEWS_FILTER_OPTIONS: CricketNewsFilter[] = ['Latest', 'ODI', 'T20', 'Test', 'Breaking'];
+
+function matchesNewsFilter(card: DisplayNewsCard, filter: CricketNewsFilter): boolean {
+  if (filter === 'Latest') return true;
+  if (filter === 'Breaking') {
+    return card.isBreaking || card.category === 'Breaking' || /\bbreaking\b/i.test(card.title);
+  }
+  const haystack = `${card.title} ${card.description} ${card.body} ${card.category} ${card.sourceLabel}`;
+  if (filter === 'ODI') {
+    return /\b(odi|odis|one-day|one day|50-over|50 over|champions trophy|world cup)\b/i.test(haystack);
+  }
+  if (filter === 'T20') {
+    return /\b(t20|t20i|t20s|twenty20|psl|ipl|bbl|sa20|cpl|bpl|ilt20|mlc|powerplay|franchise|super over)\b/i.test(haystack);
+  }
+  if (filter === 'Test') {
+    return /\b(test|tests|test match|wtc|world test championship|red-ball|red ball|ashes|five-day|first-class|day [1-5])\b/i.test(haystack);
+  }
+  return true;
+}
+
+function matchesSearchQuery(card: DisplayNewsCard, query: string): boolean {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return true;
+  const tokens = normalized.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const searchable = [
+    card.title,
+    card.description,
+    card.body,
+    card.category,
+    card.playerName || '',
+    card.teamCode || '',
+    card.sourceLabel
+  ]
+    .join(' ')
+    .toLowerCase();
+  return tokens.every((token) => searchable.includes(token));
+}
+
 function resolveDisplayImageUrl(raw?: string): string {
   if (!raw) return '';
   const trimmed = raw.trim();
@@ -45,6 +86,8 @@ export const BroadcastCricketNewsSection: React.FC<BroadcastCricketNewsSectionPr
   const [feedSettings, setFeedSettings] = useState<CricketNewsSettings | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [selectedArticle, setSelectedArticle] = useState<DisplayNewsCard | null>(null);
+  const [activeFilter, setActiveFilter] = useState<CricketNewsFilter>('Latest');
+  const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
     if (isDemoPreview) return;
@@ -68,7 +111,7 @@ export const BroadcastCricketNewsSection: React.FC<BroadcastCricketNewsSectionPr
     };
   }, [isDemoPreview]);
 
-  const cards = useMemo<DisplayNewsCard[]>(() => {
+  const allCards = useMemo<DisplayNewsCard[]>(() => {
     const adminCards: DisplayNewsCard[] = news.map((item) => ({
       id: item.id,
       title: item.title,
@@ -112,9 +155,39 @@ export const BroadcastCricketNewsSection: React.FC<BroadcastCricketNewsSectionPr
       });
     }
 
-    const maxFeedLimit = feedSettings?.maxItems || 6;
-    return [...adminCards, ...autoCards].slice(0, Math.max(6, adminCards.length + maxFeedLimit));
-  }, [news, feedItems, feedSettings?.maxItems]);
+    return [...adminCards, ...autoCards];
+  }, [news, feedItems]);
+
+  const searchMatchedCards = useMemo(
+    () => allCards.filter((card) => matchesSearchQuery(card, searchQuery)),
+    [allCards, searchQuery]
+  );
+
+  const filterCounts = useMemo(() => {
+    const counts: Record<CricketNewsFilter, number> = {
+      Latest: searchMatchedCards.length,
+      ODI: 0,
+      T20: 0,
+      Test: 0,
+      Breaking: 0
+    };
+    for (const card of searchMatchedCards) {
+      if (matchesNewsFilter(card, 'ODI')) counts.ODI += 1;
+      if (matchesNewsFilter(card, 'T20')) counts.T20 += 1;
+      if (matchesNewsFilter(card, 'Test')) counts.Test += 1;
+      if (matchesNewsFilter(card, 'Breaking')) counts.Breaking += 1;
+    }
+    return counts;
+  }, [searchMatchedCards]);
+
+  const cards = useMemo(() => {
+    const maxDisplay = Math.max(6, news.length + (feedSettings?.maxItems || 6));
+    const filtered = searchMatchedCards.filter((card) => matchesNewsFilter(card, activeFilter));
+    return filtered.slice(0, maxDisplay);
+  }, [searchMatchedCards, activeFilter, news.length, feedSettings?.maxItems]);
+
+  const trimmedQuery = searchQuery.trim();
+  const hasActiveCriteria = activeFilter !== 'Latest' || trimmedQuery.length > 0;
 
   const markImageFailed = (id: string) => {
     setFailedImages((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
@@ -125,47 +198,146 @@ export const BroadcastCricketNewsSection: React.FC<BroadcastCricketNewsSectionPr
       aria-label="Cricket News & Player Updates"
       className="bg-white/95 dark:bg-[#0a1329]/90 backdrop-blur-md border border-slate-300 dark:border-slate-700/80 rounded-2xl p-4 sm:p-5 shadow-md dark:shadow-xl space-y-4"
     >
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="w-8 h-8 rounded-xl bg-sky-100 dark:bg-sky-500/15 border border-sky-300 dark:border-sky-400/40 flex items-center justify-center shrink-0">
-            <Newspaper className="w-4 h-4 text-sky-700 dark:text-sky-300" />
-          </span>
-          <div className="min-w-0">
-            <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-slate-950 dark:text-white truncate">
-              Cricket News &amp; Player Updates
-            </h2>
-            <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 truncate">
-              Verified match stories, breaking updates, and cricket headlines with player portraits
-            </p>
+      {/* Header & Category Filter Controls */}
+      <div className="flex flex-col gap-3 border-b border-slate-200 dark:border-slate-800 pb-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-sky-100 dark:bg-sky-500/15 border border-sky-300 dark:border-sky-400/40 flex items-center justify-center shrink-0">
+              <Newspaper className="w-4 h-4 text-sky-700 dark:text-sky-300" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-slate-950 dark:text-white truncate">
+                Cricket News &amp; Player Updates
+              </h2>
+              <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 truncate">
+                Verified match stories, breaking updates, and cricket headlines with player portraits
+              </p>
+            </div>
           </div>
+
+          {onOpenNews && (
+            <a
+              href="?page=news"
+              onClick={(e) => {
+                e.preventDefault();
+                onOpenNews();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-500/15 hover:bg-sky-100 dark:hover:bg-sky-500/25 border border-sky-300 dark:border-sky-400/40 text-xs font-bold text-sky-900 dark:text-sky-200 transition-colors whitespace-nowrap shrink-0"
+            >
+              <span>All News</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </a>
+          )}
         </div>
 
-        {onOpenNews && (
-          <a
-            href="?page=news"
-            onClick={(e) => {
-              e.preventDefault();
-              onOpenNews();
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-500/15 hover:bg-sky-100 dark:hover:bg-sky-500/25 border border-sky-300 dark:border-sky-400/40 text-xs font-bold text-sky-900 dark:text-sky-200 transition-colors shrink-0"
-          >
-            <span>All News</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </a>
-        )}
+        {/* Category Filter Tabs & Keyword Search */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 flex-wrap min-w-0">
+            <div
+              role="tablist"
+              aria-label="Filter cricket news by category"
+              className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 overflow-x-auto max-w-full"
+            >
+              {NEWS_FILTER_OPTIONS.map((filter) => {
+                const isActive = activeFilter === filter;
+                const count = filterCounts[filter];
+                return (
+                  <button
+                    key={filter}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => setActiveFilter(filter)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 min-h-[34px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
+                      isActive
+                        ? 'bg-sky-600 text-white shadow-sm'
+                        : 'text-slate-700 hover:text-slate-950 hover:bg-white/70 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <span>{filter}</span>
+                    <span
+                      className={`text-[10px] font-semibold tabular-nums ${
+                        isActive ? 'text-sky-100' : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums hidden sm:inline whitespace-nowrap">
+              {cards.length} {cards.length === 1 ? 'story' : 'stories'}
+              {activeFilter !== 'Latest' ? ` · ${activeFilter}` : ''}
+            </span>
+          </div>
+
+          <div className="relative w-full lg:w-72 shrink-0">
+            <Search
+              className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search headlines, players, teams..."
+              aria-label="Search cricket news headlines"
+              className="w-full min-h-[40px] pl-9 pr-9 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-sky-500 appearance-none [&::-webkit-search-cancel-button]:hidden transition-colors"
+            />
+            {searchQuery.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear news search"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/80 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* News Cards Grid */}
       {cards.length === 0 ? (
-        <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-dashed border-slate-300 dark:border-slate-800 p-6 text-center space-y-1.5">
+        <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-dashed border-slate-300 dark:border-slate-800 p-6 text-center space-y-2.5">
           <Newspaper className="w-7 h-7 text-slate-400 dark:text-slate-600 mx-auto" />
           <p className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">
-            Abhi koi Cricket News publish nahi hui hai
+            {allCards.length > 0 && hasActiveCriteria
+              ? trimmedQuery
+                ? `No headlines match "${trimmedQuery}"${activeFilter !== 'Latest' ? ` in ${activeFilter}` : ''}`
+                : `No ${activeFilter} cricket stories available right now`
+              : 'Abhi koi Cricket News publish nahi hui hai'}
           </p>
           <p className="text-[11px] text-slate-600 dark:text-slate-400">
-            Studio Admin &rarr; News Management tab se custom articles add karein ya Cricket News Source se auto-fetch ON karein.
+            {allCards.length > 0 && hasActiveCriteria
+              ? 'Try another keyword or reset your filters to view all published and live feed stories.'
+              : 'Studio Admin → News Management tab se custom articles add karein ya Cricket News Source se auto-fetch ON karein.'}
           </p>
+          {allCards.length > 0 && hasActiveCriteria && (
+            <div className="flex items-center justify-center gap-2 flex-wrap">
+              {trimmedQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-xs font-bold transition-colors"
+                >
+                  Clear Search
+                </button>
+              )}
+              {activeFilter !== 'Latest' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveFilter('Latest')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition-colors"
+                >
+                  Show Latest News
+                </button>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">

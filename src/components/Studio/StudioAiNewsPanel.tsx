@@ -7,8 +7,10 @@ import {
   ExternalLink,
   Filter,
   Image as ImageIcon,
+  MessageSquare,
   Mic,
   Newspaper,
+  Power,
   Radio,
   RefreshCw,
   Save,
@@ -31,19 +33,67 @@ import {
   AiNewsStudioConfig,
   AiNewsStudioState,
   AiNewsVoiceName,
-  BroadcastTickerMode
+  BroadcastTickerMode,
+  ChatbotBackupPreset,
+  ChatbotStatusResponse
 } from '../../types/cricket';
 import { ScrollingNewsTicker } from '../Broadcast/ScrollingNewsTicker';
 import {
   buildApiUrl,
   deleteAiNewsBulletin,
+  fetchAdminChatbotConfig,
   fetchAiNewsStudioState,
+  fetchChatbotStatus,
   previewAiNewsVoiceSample,
   refreshAiNewsStudioNow,
+  testAdminChatbotBackup,
+  updateAdminChatbotConfig,
   updateAiNewsBulletin,
   updateAiNewsStudioConfig,
   uploadAdminMedia
 } from '../../services/api';
+
+const CHATBOT_BACKUP_PRESETS: Array<{
+  id: ChatbotBackupPreset;
+  label: string;
+  badge: string;
+  defaultUrl: string;
+  defaultModel: string;
+  keyHint: string;
+}> = [
+  {
+    id: 'groq',
+    label: 'Groq Free Cloud',
+    badge: 'Recommended',
+    defaultUrl: 'https://api.groq.com/openai/v1/chat/completions',
+    defaultModel: 'llama-3.3-70b-versatile',
+    keyHint: 'console.groq.com se free key (gsk_...) le kar Secrets mein FREE_LLM_API_KEY mein daalein.'
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter Free',
+    badge: 'Cloud',
+    defaultUrl: 'https://openrouter.ai/api/v1/chat/completions',
+    defaultModel: 'meta-llama/llama-3.3-70b-instruct:free',
+    keyHint: 'openrouter.ai se free key (sk-or-...) le kar Secrets mein FREE_LLM_API_KEY mein daalein.'
+  },
+  {
+    id: 'freellmapi_cloud',
+    label: 'FreeLLMAPI Cloud',
+    badge: 'Cloud',
+    defaultUrl: 'https://apifreellm.com/api/v1/chat',
+    defaultModel: '',
+    keyHint: 'apifreellm.com dashboard ki Cloud API key Secrets mein FREE_LLM_API_KEY mein daalein.'
+  },
+  {
+    id: 'custom_openai',
+    label: 'Custom OpenAI / Tunnel',
+    badge: 'Proxy',
+    defaultUrl: '',
+    defaultModel: 'auto',
+    keyHint: 'Apna https:// tunnel ya OpenAI-compatible /v1/chat/completions URL upar daalein aur key Secrets mein FREE_LLM_API_KEY mein daalein.'
+  }
+];
 import anchorMaleImg from '../../assets/images/anchor_male_pk_1795595980240.jpg';
 import anchorFemaleImg from '../../assets/images/anchor_female_pk_1795595980224.jpg';
 import defaultChannelLogo from '../../assets/images/datavault_sports_logo_1795595979043.jpg';
@@ -68,6 +118,18 @@ export const StudioAiNewsPanel: React.FC<StudioAiNewsPanelProps> = ({
   const [filterCategory, setFilterCategory] = useState<'All' | AiNewsEditorialCategory>('All');
   const [queueSearchQuery, setQueueSearchQuery] = useState('');
   const [busyBulletinId, setBusyBulletinId] = useState<string | null>(null);
+  const [chatbotStatus, setChatbotStatus] = useState<ChatbotStatusResponse | null>(null);
+  const [backupPreset, setBackupPreset] = useState<ChatbotBackupPreset>('freellmapi_cloud');
+  const [backupUrl, setBackupUrl] = useState('https://apifreellm.com/api/v1/chat');
+  const [backupModel, setBackupModel] = useState('');
+  const [isSavingBackupSettings, setIsSavingBackupSettings] = useState(false);
+  const [isTogglingChatbot, setIsTogglingChatbot] = useState(false);
+  const [isTestingBackup, setIsTestingBackup] = useState(false);
+  const [backupTestResult, setBackupTestResult] = useState<{
+    ok: boolean;
+    text: string;
+    matchTitle?: string | null;
+  } | null>(null);
 
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const logoFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -76,10 +138,24 @@ export const StudioAiNewsPanel: React.FC<StudioAiNewsPanelProps> = ({
   const loadState = async () => {
     setIsLoading(true);
     try {
-      const state = await fetchAiNewsStudioState();
+      const [state, botStatus, adminBotCfg] = await Promise.all([
+        fetchAiNewsStudioState(),
+        fetchChatbotStatus(),
+        fetchAdminChatbotConfig(adminPin)
+      ]);
       if (state) {
         setStudioState(state);
         setDraft(state.config);
+      }
+      if (adminBotCfg) {
+        setChatbotStatus(adminBotCfg.status);
+        const presetId = adminBotCfg.config.backupPreset || 'freellmapi_cloud';
+        const presetMeta = CHATBOT_BACKUP_PRESETS.find((p) => p.id === presetId);
+        setBackupPreset(presetId);
+        setBackupUrl(adminBotCfg.config.backupUrl || presetMeta?.defaultUrl || '');
+        setBackupModel(adminBotCfg.config.backupModel || presetMeta?.defaultModel || '');
+      } else if (botStatus) {
+        setChatbotStatus(botStatus);
       }
     } finally {
       setIsLoading(false);
@@ -109,6 +185,141 @@ export const StudioAiNewsPanel: React.FC<StudioAiNewsPanelProps> = ({
       });
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleToggleAiModelMaster = async () => {
+    if (!draft || isSaving) return;
+    const nextEnabled = !draft.enabled;
+    const nextConfig = { ...draft, enabled: nextEnabled };
+    setDraft(nextConfig);
+    setIsSaving(true);
+    try {
+      const updated = await updateAiNewsStudioConfig(nextConfig, adminPin);
+      setStudioState(updated);
+      setDraft(updated.config);
+      onStatusMessage({
+        text: nextEnabled
+          ? 'AI Model turned ON — background news refresh & Urdu TTS enabled.'
+          : 'AI Model turned OFF — all automatic Gemini Search & public TTS calls stopped (0 API key usage).',
+        type: 'success'
+      });
+    } catch (err: any) {
+      setDraft(draft);
+      onStatusMessage({
+        text: err?.message || 'Failed to toggle AI Model state',
+        type: 'error'
+      });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleToggleChatbot = async () => {
+    if (isTogglingChatbot) return;
+    const nextEnabled = !(chatbotStatus?.enabled ?? true);
+    setIsTogglingChatbot(true);
+    try {
+      const updated = await updateAdminChatbotConfig(nextEnabled, adminPin);
+      setChatbotStatus(updated.status);
+      onStatusMessage({
+        text: nextEnabled
+          ? 'Cricket Match Chatbot turned ON — Gemini primary + Backup AI ready.'
+          : 'Cricket Match Chatbot turned OFF — hidden from public site & 0 API key usage.',
+        type: 'success'
+      });
+    } catch (err: any) {
+      onStatusMessage({
+        text: err?.message || 'Failed to toggle Cricket Chatbot',
+        type: 'error'
+      });
+    } finally {
+      setIsTogglingChatbot(false);
+    }
+  };
+
+  const handleSelectBackupPreset = (presetId: ChatbotBackupPreset) => {
+    const presetMeta = CHATBOT_BACKUP_PRESETS.find((p) => p.id === presetId);
+    setBackupPreset(presetId);
+    setBackupTestResult(null);
+    if (presetMeta) {
+      if (presetId !== 'custom_openai') {
+        setBackupUrl(presetMeta.defaultUrl);
+      }
+      setBackupModel(presetMeta.defaultModel);
+    }
+  };
+
+  const handleSaveBackupSettings = async () => {
+    if (isSavingBackupSettings) return;
+    setIsSavingBackupSettings(true);
+    try {
+      const updated = await updateAdminChatbotConfig(
+        {
+          backupPreset,
+          backupUrl: backupUrl.trim(),
+          backupModel: backupModel.trim()
+        },
+        adminPin
+      );
+      setChatbotStatus(updated.status);
+      const presetMeta = CHATBOT_BACKUP_PRESETS.find((p) => p.id === updated.config.backupPreset);
+      setBackupPreset(updated.config.backupPreset);
+      setBackupUrl(updated.config.backupUrl || presetMeta?.defaultUrl || '');
+      setBackupModel(updated.config.backupModel || presetMeta?.defaultModel || '');
+      onStatusMessage({
+        text: 'Chatbot backup provider URL & model saved.',
+        type: 'success'
+      });
+    } catch (err: any) {
+      onStatusMessage({
+        text: err?.message || 'Failed to save backup provider settings',
+        type: 'error'
+      });
+    } finally {
+      setIsSavingBackupSettings(false);
+    }
+  };
+
+  const handleTestChatbotBackup = async () => {
+    if (isTestingBackup) return;
+    setIsTestingBackup(true);
+    setBackupTestResult(null);
+    try {
+      const saved = await updateAdminChatbotConfig(
+        {
+          backupPreset,
+          backupUrl: backupUrl.trim(),
+          backupModel: backupModel.trim()
+        },
+        adminPin
+      );
+      setChatbotStatus(saved.status);
+      const res = await testAdminChatbotBackup(adminPin, {
+        message: 'Current live match score kya hai? Short summary dein.',
+        language: 'auto'
+      });
+      setBackupTestResult({
+        ok: true,
+        text: res.reply,
+        matchTitle: res.matchTitle
+      });
+      onStatusMessage({
+        text: 'Backup AI test succeeded cleanly (Gemini bypassed).',
+        type: 'success'
+      });
+    } catch (err: any) {
+      const msg = err?.message || 'Backup AI test failed';
+      setBackupTestResult({
+        ok: false,
+        text: msg
+      });
+      onStatusMessage({
+        text: msg,
+        type: 'error'
+      });
+    } finally {
+      setIsTestingBackup(false);
     }
   };
 
@@ -350,6 +561,230 @@ export const StudioAiNewsPanel: React.FC<StudioAiNewsPanelProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Master AI Model ON / OFF Switch (API Key Protection) */}
+      <div
+        className={`rounded-2xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors ${
+          draft.enabled
+            ? 'bg-emerald-950/35 border-emerald-500/45'
+            : 'bg-slate-900 border-rose-500/40'
+        }`}
+      >
+        <div className="flex items-start gap-3">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+              draft.enabled
+                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                : 'bg-rose-500/15 border-rose-400/40 text-rose-300'
+            }`}
+          >
+            <Power className="w-5 h-5" />
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-sm font-black text-white">
+                AI Model Status: {draft.enabled ? 'ON (Active)' : 'OFF (API Key Protected)'}
+              </span>
+              <span
+                className={`text-[11px] font-bold ${
+                  draft.enabled ? 'text-emerald-300' : 'text-rose-300'
+                }`}
+              >
+                {draft.enabled
+                  ? `· Auto-refresh every ${draft.refreshIntervalMinutes} mins`
+                  : '· Zero background Gemini API or public TTS usage'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {draft.enabled
+                ? 'Gemini Google Search news updates aur Urdu TTS audio generation ON hai. API key bachane ke liye jab zaroorat na ho isay 1 click mein OFF kar dein.'
+                : 'AI Model bilkul OFF hai—koi automatic Gemini Search call ya public TTS API request nahi jayegi, is liye aapki API key safe rahegi.'}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          disabled={isSaving}
+          onClick={handleToggleAiModelMaster}
+          aria-pressed={draft.enabled}
+          className={`px-4 py-2.5 rounded-xl text-xs font-black inline-flex items-center justify-center gap-2 shadow whitespace-nowrap shrink-0 min-h-[42px] transition-colors disabled:opacity-60 ${
+            draft.enabled
+              ? 'bg-rose-600 hover:bg-rose-500 text-white'
+              : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+          }`}
+        >
+          <Power className="w-4 h-4" />
+          <span>{draft.enabled ? 'Turn AI OFF (Save Key)' : 'Turn AI ON'}</span>
+        </button>
+      </div>
+
+      {/* Cricket Match AI Chatbot ON / OFF & Backup AI Configuration */}
+      <div
+        className={`rounded-2xl border p-4 sm:p-5 space-y-4 transition-colors ${
+          chatbotStatus?.enabled ?? true
+            ? 'bg-sky-950/35 border-sky-500/45'
+            : 'bg-slate-900 border-slate-700'
+        }`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                chatbotStatus?.enabled ?? true
+                  ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-400'
+              }`}
+            >
+              <MessageSquare className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-sm font-black text-white">
+                  Match Chatbot: {(chatbotStatus?.enabled ?? true) ? 'ON (Live on Website)' : 'OFF (Paused)'}
+                </span>
+                <span className="text-[11px] font-semibold text-slate-300">
+                  · Primary: {chatbotStatus?.hasGeminiKey ? 'Gemini Ready' : 'Gemini Key Missing'} · Backup Key:{' '}
+                  {chatbotStatus?.hasBackupKey ? 'Saved in Secrets' : 'Not Set in Secrets'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Users match ke baare mein English, Urdu ya Hindi mein CREX live score se sawal kar sakte hain. Gemini quota khatam hone par niche select kiya hua Backup AI automatically chal jata hai.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={isTogglingChatbot}
+              onClick={handleToggleChatbot}
+              aria-pressed={chatbotStatus?.enabled ?? true}
+              className={`px-4 py-2.5 rounded-xl text-xs font-black inline-flex items-center justify-center gap-2 shadow whitespace-nowrap shrink-0 min-h-[42px] transition-colors disabled:opacity-60 ${
+                chatbotStatus?.enabled ?? true
+                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                  : 'bg-sky-600 hover:bg-sky-500 text-white'
+              }`}
+            >
+              <Power className="w-4 h-4" />
+              <span>{(chatbotStatus?.enabled ?? true) ? 'Turn Chatbot OFF' : 'Turn Chatbot ON'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Backup Provider Preset + Endpoint URL + Model */}
+        <div className="rounded-xl bg-slate-950/65 border border-slate-800 p-3.5 sm:p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="text-xs font-black text-sky-200 uppercase tracking-wide">
+              Backup AI Provider Settings (Gemini Failover)
+            </div>
+            <div className="text-[11px] text-slate-400">
+              API Key sirf <span className="text-slate-200 font-semibold">Settings → Secrets → FREE_LLM_API_KEY</span> mein rakhein
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+            {CHATBOT_BACKUP_PRESETS.map((preset) => {
+              const active = backupPreset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => handleSelectBackupPreset(preset.id)}
+                  className={`text-left rounded-xl border px-3 py-2 transition-colors ${
+                    active
+                      ? 'bg-sky-600/25 border-sky-400 text-white'
+                      : 'bg-slate-900/80 border-slate-700/80 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-bold truncate">{preset.label}</span>
+                    <span
+                      className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${
+                        active ? 'bg-sky-400/25 text-sky-200' : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {preset.badge}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                Backup Endpoint URL
+              </label>
+              <input
+                type="url"
+                value={backupUrl}
+                onChange={(e) => setBackupUrl(e.target.value)}
+                placeholder="https://api.groq.com/openai/v1/chat/completions"
+                className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-400"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                Backup Model Name
+              </label>
+              <input
+                type="text"
+                value={backupModel}
+                onChange={(e) => setBackupModel(e.target.value)}
+                placeholder="llama-3.3-70b-versatile ya auto"
+                className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-400"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            <p className="text-[11px] text-slate-300 leading-relaxed">
+              {CHATBOT_BACKUP_PRESETS.find((p) => p.id === backupPreset)?.keyHint}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isSavingBackupSettings}
+                onClick={handleSaveBackupSettings}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{isSavingBackupSettings ? 'Saving...' : 'Save Backup Settings'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isTestingBackup || !chatbotStatus?.hasBackupKey}
+                onClick={handleTestChatbotBackup}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 disabled:opacity-50 text-sky-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isTestingBackup ? 'animate-spin' : ''}`} />
+                <span>{isTestingBackup ? 'Testing Backup AI...' : 'Test Backup AI'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {backupTestResult && (
+        <div
+          className={`rounded-2xl border px-4 py-3 text-xs space-y-1 ${
+            backupTestResult.ok
+              ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-100'
+              : 'bg-rose-950/30 border-rose-500/40 text-rose-100'
+          }`}
+        >
+          <div className="font-black">
+            {backupTestResult.ok
+              ? `Backup AI Test Passed${backupTestResult.matchTitle ? ` · ${backupTestResult.matchTitle}` : ''}`
+              : 'Backup AI Test Failed'}
+          </div>
+          <div className="whitespace-pre-line leading-relaxed opacity-95" dir="auto">
+            {backupTestResult.text}
+          </div>
+        </div>
+      )}
 
       {/* Status / Error Banner */}
       {studioState?.lastError && (

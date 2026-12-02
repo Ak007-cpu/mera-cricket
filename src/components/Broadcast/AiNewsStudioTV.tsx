@@ -35,7 +35,7 @@ export interface AiNewsStudioTVProps {
 }
 
 const DEFAULT_STUDIO_CONFIG: AiNewsStudioConfig = {
-  enabled: true,
+  enabled: false,
   autoSwitchOnNoMatch: true,
   companyName: 'DATA VAULT SPORTS HD',
   logoUrl: '',
@@ -305,7 +305,7 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
       stopAllAudio();
       if (isPaused) return;
 
-      if (isMuted || !config.autoSpeak) {
+      if (isMuted || !config.autoSpeak || !config.enabled) {
         scheduleTimedAdvance(config.bulletinDurationSec);
         return;
       }
@@ -352,6 +352,7 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
       isPaused,
       isMuted,
       config.autoSpeak,
+      config.enabled,
       config.voiceName,
       config.speechRate,
       config.bulletinDurationSec,

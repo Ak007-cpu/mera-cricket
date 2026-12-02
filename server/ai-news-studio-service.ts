@@ -24,7 +24,7 @@ const STUDIO_STATE_FILE = path.join(DATA_DIR, 'ai-news-studio.json');
 const AUDIO_CACHE_DIR = path.join(DATA_DIR, 'ai-news-audio');
 
 const DEFAULT_CONFIG: AiNewsStudioConfig = {
-  enabled: true,
+  enabled: false,
   autoSwitchOnNoMatch: true,
   companyName: 'DATA VAULT SPORTS HD',
   logoUrl: '',
@@ -694,10 +694,19 @@ class AiNewsStudioService {
   }
 
   public async updateConfig(patch: Partial<AiNewsStudioConfig>): Promise<AiNewsStudioState> {
+    const prevEnabled = this.data.config.enabled;
     const prevInterval = this.data.config.refreshIntervalMinutes;
     this.data.config = this.mergeConfig(patch);
 
-    if (prevInterval !== this.data.config.refreshIntervalMinutes && this.data.lastFetchedAt > 0) {
+    if (!this.data.config.enabled) {
+      this.data.nextScheduledFetchAt = 0;
+      if (prevEnabled) {
+        this.data.lastError = null;
+      }
+    } else if (!prevEnabled && this.data.config.enabled) {
+      this.data.lastError = null;
+      this.data.nextScheduledFetchAt = 0;
+    } else if (prevInterval !== this.data.config.refreshIntervalMinutes && this.data.lastFetchedAt > 0) {
       this.data.nextScheduledFetchAt =
         this.data.lastFetchedAt + this.data.config.refreshIntervalMinutes * 60_000;
     }
@@ -774,6 +783,10 @@ class AiNewsStudioService {
 
   public async refreshNewsNow(options: { force?: boolean; triggerSource?: string } = {}): Promise<AiNewsStudioState> {
     if (this.isFetching) {
+      return this.getState();
+    }
+
+    if (!this.data.config.enabled && !options.force) {
       return this.getState();
     }
 
@@ -1086,7 +1099,11 @@ Categories allowed: ${selectedCats.join(', ')}`;
     return this.getState();
   }
 
-  public async synthesizeBulletinWav(bulletinId: string, requestedVoice?: string): Promise<Buffer> {
+  public async synthesizeBulletinWav(
+    bulletinId: string,
+    requestedVoice?: string,
+    options?: { allowWhenDisabled?: boolean; enforceConfiguredVoice?: boolean }
+  ): Promise<Buffer> {
     const cleanId = bulletinId.replace(/[^a-zA-Z0-9_-]/g, '');
     const bulletin = this.data.bulletins.find((b) => b.id === cleanId);
     if (!bulletin) {
@@ -1094,13 +1111,19 @@ Categories allowed: ${selectedCats.join(', ')}`;
     }
 
     const voiceName: AiNewsVoiceName =
-      requestedVoice && VALID_VOICE_IDS.has(requestedVoice as AiNewsVoiceName)
+      !options?.enforceConfiguredVoice &&
+      requestedVoice &&
+      VALID_VOICE_IDS.has(requestedVoice as AiNewsVoiceName)
         ? (requestedVoice as AiNewsVoiceName)
         : this.data.config.voiceName;
 
     const cachePath = path.join(AUDIO_CACHE_DIR, `${cleanId}__${voiceName}.wav`);
     if (fsSync.existsSync(cachePath)) {
       return fs.readFile(cachePath);
+    }
+
+    if (!this.data.config.enabled && !options?.allowWhenDisabled) {
+      throw new Error('AI News Studio is turned OFF. Gemini TTS synthesis is paused to protect your API key.');
     }
 
     const wavBuffer = await this.generateUrduTtsWav(

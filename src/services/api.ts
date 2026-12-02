@@ -1,4 +1,4 @@
-import { MatchState, ActiveMatchConfig, DiscoverableMatch, MatchTriggerDefinition, PlayerDetailedStats, CompletedMatchItem, CommentaryItem, CommentaryFeedResponse, MatchHighlightsResponse, MonetizationConfig, LiveViewerStats, CricketNewsSettings, CricketNewsSource, FetchedCricketNewsItem, NewsItem, AiNewsStudioConfig, AiNewsStudioState, AiNewsVoiceName, AiNewsEditorialCategory } from '../types/cricket';
+import { MatchState, ActiveMatchConfig, DiscoverableMatch, MatchTriggerDefinition, PlayerDetailedStats, CompletedMatchItem, CommentaryItem, CommentaryFeedResponse, MatchHighlightsResponse, MonetizationConfig, LiveViewerStats, CricketNewsSettings, CricketNewsSource, FetchedCricketNewsItem, NewsItem, AiNewsStudioConfig, AiNewsStudioState, AiNewsVoiceName, AiNewsEditorialCategory, ChatbotLanguage, ChatbotHistoryItem, ChatbotStatusResponse, ChatbotAskResponse, ChatbotAdminConfig } from '../types/cricket';
 
 export interface SyncResponse {
   success: boolean;
@@ -2585,4 +2585,165 @@ export async function verifyApkDownloadUrl(
     throw new Error(json?.error || 'Failed to verify APK URL');
   }
   return json as ApkUrlVerifyResult;
+}
+
+export async function fetchChatbotStatus(): Promise<ChatbotStatusResponse | null> {
+  try {
+    const res = await fetch(buildApiUrl('/api/chatbot/status'), {
+      cache: 'no-store'
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json?.success) return null;
+    return json as ChatbotStatusResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function askCricketChatbot(params: {
+  message: string;
+  language: ChatbotLanguage;
+  history: ChatbotHistoryItem[];
+}): Promise<ChatbotAskResponse> {
+  const res = await fetch(buildApiUrl('/api/chatbot/ask'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(params)
+  });
+  const json = await res.json();
+  if (!res.ok || !json?.success) {
+    throw new Error(json?.error || 'Cricket AI assistant could not answer right now.');
+  }
+  return json as ChatbotAskResponse;
+}
+
+export async function fetchAdminChatbotConfig(
+  adminPin: string
+): Promise<{ status: ChatbotStatusResponse; config: ChatbotAdminConfig } | null> {
+  try {
+    const res = await fetch(buildApiUrl('/api/admin/chatbot/config'), {
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        'x-admin-pin': adminPin
+      }
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json?.success || !json?.status || !json?.config) return null;
+    return {
+      status: json.status as ChatbotStatusResponse,
+      config: json.config as ChatbotAdminConfig
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function updateAdminChatbotConfig(
+  patchOrEnabled:
+    | boolean
+    | Partial<Pick<ChatbotAdminConfig, 'enabled' | 'backupPreset' | 'backupUrl' | 'backupModel'>>,
+  adminPin: string
+): Promise<{ status: ChatbotStatusResponse; config: ChatbotAdminConfig }> {
+  const payload =
+    typeof patchOrEnabled === 'boolean' ? { enabled: patchOrEnabled } : patchOrEnabled;
+  const res = await fetch(buildApiUrl('/api/admin/chatbot/config'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'x-admin-pin': adminPin
+    },
+    body: JSON.stringify({ ...payload, adminPin })
+  });
+  const json = await res.json();
+  if (!res.ok || !json?.status) {
+    throw new Error(json?.error || 'Failed to update chatbot setting');
+  }
+  return {
+    status: json.status as ChatbotStatusResponse,
+    config: json.config as ChatbotAdminConfig
+  };
+}
+
+export async function testAdminChatbotBackup(
+  adminPin: string,
+  params?: { message?: string; language?: ChatbotLanguage }
+): Promise<ChatbotAskResponse> {
+  const endpointPath = '/api/admin/chatbot/test-backup';
+  const primaryUrl = buildApiUrl(endpointPath);
+  const requestInit: RequestInit = {
+    method: 'POST',
+    cache: 'no-store',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'x-admin-pin': adminPin
+    },
+    body: JSON.stringify({
+      message: params?.message,
+      language: params?.language || 'auto',
+      adminPin
+    })
+  };
+
+  const executeTestRequest = async (url: string) => {
+    const res = await fetch(url, requestInit);
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const rawText = await res.text();
+    const trimmed = rawText.trim();
+    const isHtml =
+      contentType.includes('text/html') ||
+      /^<!doctype\b/i.test(trimmed) ||
+      /^<html\b/i.test(trimmed);
+
+    let json: any = null;
+    if (!isHtml && trimmed.length > 0) {
+      try {
+        json = JSON.parse(trimmed);
+      } catch {
+        json = null;
+      }
+    }
+
+    return { res, contentType, rawText: trimmed, isHtml, json };
+  };
+
+  let attempt = await executeTestRequest(primaryUrl);
+
+  // If a stale custom/remote base URL returned SPA HTML instead of API JSON, retry against current origin
+  const sameOriginUrl =
+    typeof window !== 'undefined' && window.location?.origin
+      ? `${window.location.origin.replace(/\/+$/, '')}${endpointPath}`
+      : endpointPath;
+
+  if (attempt.isHtml && primaryUrl !== sameOriginUrl && primaryUrl !== endpointPath) {
+    attempt = await executeTestRequest(endpointPath);
+  }
+
+  if (attempt.isHtml) {
+    const redirectHint = attempt.res.redirected
+      ? ' Request was redirected to an HTML/auth page (reload the Studio page and retry).'
+      : ' Endpoint fell back to HTML instead of backend JSON (ensure the backend server is up to date).';
+    throw new Error(
+      `Backup test received HTML (HTTP ${attempt.res.status}) instead of JSON from ${attempt.res.url || primaryUrl}.${redirectHint}`
+    );
+  }
+
+  if (!attempt.json) {
+    throw new Error(
+      `Backup test received non-JSON response (HTTP ${attempt.res.status}${attempt.contentType ? `, ${attempt.contentType}` : ''}): ${attempt.rawText.slice(0, 140) || 'empty body'}`
+    );
+  }
+
+  if (!attempt.res.ok || !attempt.json?.success) {
+    throw new Error(attempt.json?.error || `FreeLLMAPI backup test failed (HTTP ${attempt.res.status})`);
+  }
+
+  return attempt.json as ChatbotAskResponse;
 }

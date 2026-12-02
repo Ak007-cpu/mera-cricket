@@ -21,6 +21,7 @@ import { NewsPage } from './components/Public/NewsPage';
 import { BlogListPage, BlogArticlePage } from './components/Public/BlogPages';
 import { OfflineIndicator } from './components/PWA/OfflineIndicator';
 import { AiNewsStudioTV } from './components/Broadcast/AiNewsStudioTV';
+import { CricketChatbotWidget } from './components/Common/CricketChatbotWidget';
 import { Lock, X } from 'lucide-react';
 
 type ActiveView = 'broadcast' | 'admin' | 'overlay' | 'android' | 'news-tv';
@@ -517,6 +518,11 @@ export default function App() {
           onSecretAdminTrigger={openAdminKeyModal}
           onSwitchToBroadcast={() => switchViewMode('broadcast')}
         />
+      )}
+
+      {/* Floating Cricket AI Match Assistant (English / Urdu / Hindi + CREX Live + Gemini -> FreeLLMAPI Backup) */}
+      {!isObsOverlay && !isAdminView && (
+        <CricketChatbotWidget currentMatch={effectiveMatch} />
       )}
 
       {/* Hidden Admin Key Modal (Opened ONLY via Alt+Shift+A on keyboard or 5-tap top-left/LIVE badge on mobile) */}

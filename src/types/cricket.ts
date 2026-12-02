@@ -1015,4 +1015,55 @@ export interface AiNewsStudioState {
   nextScheduledFetchAt: number;
 }
 
+export type ChatbotLanguage = 'auto' | 'en' | 'ur' | 'hi';
+
+export type ChatbotProvider = 'gemini' | 'freellmapi';
+
+export type ChatbotBackupPreset = 'freellmapi_cloud' | 'groq' | 'openrouter' | 'custom_openai';
+
+export interface ChatbotAdminConfig {
+  enabled: boolean;
+  backupPreset: ChatbotBackupPreset;
+  backupUrl: string;
+  backupModel: string;
+  updatedAt: number;
+}
+
+export interface ChatbotHistoryItem {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface ChatbotMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp: number;
+  provider?: ChatbotProvider;
+  failoverUsed?: boolean;
+  error?: boolean;
+}
+
+export interface ChatbotStatusResponse {
+  enabled: boolean;
+  hasGeminiKey: boolean;
+  hasBackupKey: boolean;
+  geminiCooldownActive: boolean;
+  activeProviderHint: ChatbotProvider | 'unconfigured';
+  backupPreset?: ChatbotBackupPreset;
+  matchTitle: string | null;
+  matchStatus: string | null;
+  gameState: MatchState['gameState'] | null;
+}
+
+export interface ChatbotAskResponse {
+  success: boolean;
+  reply: string;
+  provider: ChatbotProvider;
+  failoverUsed: boolean;
+  matchTitle: string | null;
+  language: ChatbotLanguage;
+}
+
+
 

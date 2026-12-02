@@ -1,0 +1,41 @@
+{
+  "config": {
+    "enabled": false,
+    "autoSwitchOnNoMatch": true,
+    "companyName": "DATA VAULT SPORTS HD",
+    "logoUrl": "",
+    "anchorId": "male_pk",
+    "anchorName": "Zain Tariq",
+    "anchorTitle": "Senior Sports Anchor",
+    "customAnchorImageUrl": "",
+    "voiceName": "Charon",
+    "voiceStyle": "Authoritative, clear Pakistani Urdu television sports news anchor",
+    "speechRate": 1,
+    "autoSpeak": true,
+    "tickerSpeed": "normal",
+    "broadcastTickerEnabled": true,
+    "broadcastTickerMode": "auto",
+    "broadcastTickerBreakingOnly": true,
+    "broadcastTickerManualText": "",
+    "broadcastCategoryFilter": "All",
+    "refreshIntervalMinutes": 15,
+    "bulletinDurationSec": 22,
+    "categories": [
+      "pakistan_cricket",
+      "international_cricket",
+      "leagues",
+      "players",
+      "match_schedules",
+      "transfers",
+      "injuries",
+      "major_sports"
+    ],
+    "showSourcesOnScreen": true,
+    "updatedAt": 1796026645940
+  },
+  "bulletins": [],
+  "coveredHistory": [],
+  "lastFetchedAt": 0,
+  "lastError": null,
+  "nextScheduledFetchAt": 0
+}

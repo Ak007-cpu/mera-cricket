@@ -18,6 +18,7 @@ import { monetizationService } from './server/monetization-service';
 import { viewerTracker } from './server/viewer-tracker';
 import { cricketNewsService } from './server/cricket-news-service';
 import { aiNewsStudioService } from './server/ai-news-studio-service';
+import { chatbotService } from './server/chatbot-service';
 import { buildAdsTxtContent } from './src/utils/adsense';
 import { DEFAULT_EDITORIAL_BLOGS } from './src/data/editorialBlogs';
 
@@ -389,8 +390,10 @@ app.get('/api/news-studio/state', (_req: Request, res: Response) => {
 app.get('/api/news-studio/audio/:bulletinId', async (req: Request, res: Response) => {
   try {
     const bulletinId = String(req.params.bulletinId || '').trim();
-    const voice = typeof req.query.voice === 'string' ? req.query.voice.trim() : undefined;
-    const wavBuffer = await aiNewsStudioService.synthesizeBulletinWav(bulletinId, voice);
+    const wavBuffer = await aiNewsStudioService.synthesizeBulletinWav(bulletinId, undefined, {
+      enforceConfiguredVoice: true,
+      allowWhenDisabled: false
+    });
     res.setHeader('Content-Type', 'audio/wav');
     res.setHeader('Cache-Control', 'public, max-age=3600');
     return res.send(wavBuffer);
@@ -1010,6 +1013,133 @@ app.delete('/api/admin/news-studio/bulletins/:id', requireAdmin, async (req: Req
   } catch (err: any) {
     return res.status(400).json({ error: err?.message || 'Failed to delete bulletin' });
   }
+});
+
+// Public Cricket Match AI Chatbot Status (no secrets exposed)
+app.get('/api/chatbot/status', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  return res.json({
+    success: true,
+    ...chatbotService.getStatus(),
+    serverTime: Date.now()
+  });
+});
+
+// Public Cricket Match AI Chatbot Q&A (CREX live context + Gemini primary -> FreeLLMAPI backup failover)
+app.post('/api/chatbot/ask', async (req: Request, res: Response) => {
+  if (!chatbotService.isEnabled()) {
+    return res.status(403).json({
+      success: false,
+      disabled: true,
+      error: 'Cricket AI Chatbot is currently turned OFF by the Admin.'
+    });
+  }
+
+  const forwarded = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim();
+  const clientIp = forwarded || req.ip || req.socket?.remoteAddress || 'unknown';
+  const rate = chatbotService.checkRateLimit(clientIp);
+  if (!rate.allowed) {
+    return res.status(429).json({
+      success: false,
+      error: `Too many questions in a short time. Please wait ${rate.retryAfterSec || 30}s before asking again.`
+    });
+  }
+
+  try {
+    const { message, language, history } = req.body || {};
+    const result = await chatbotService.askQuestion({
+      message: typeof message === 'string' ? message : '',
+      language,
+      history
+    });
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(503).json({
+      success: false,
+      error: err?.message || 'Cricket AI assistant is temporarily unavailable.'
+    });
+  }
+});
+
+// Admin: Read Cricket Match AI Chatbot configuration (non-secret preset, URL, model)
+app.get('/api/admin/chatbot/config', requireAdmin, (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  return res.json({
+    success: true,
+    ...chatbotService.getAdminConfig()
+  });
+});
+
+// Admin: Toggle Cricket Match AI Chatbot ON / OFF or update backup provider settings
+app.post('/api/admin/chatbot/config', requireAdmin, async (req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  try {
+    const { enabled, backupPreset, backupUrl, backupModel } = req.body || {};
+    if (
+      enabled === undefined &&
+      backupPreset === undefined &&
+      backupUrl === undefined &&
+      backupModel === undefined
+    ) {
+      return res.status(400).json({ error: 'At least one chatbot setting field is required' });
+    }
+    if (enabled !== undefined && typeof enabled !== 'boolean') {
+      return res.status(400).json({ error: 'enabled must be a boolean' });
+    }
+    const updated = await chatbotService.updateAdminConfig({
+      enabled,
+      backupPreset,
+      backupUrl,
+      backupModel
+    });
+    return res.json({ success: true, ...updated });
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'Failed to update chatbot configuration' });
+  }
+});
+
+// Admin: Direct FreeLLMAPI backup test (bypasses Gemini primary to verify backup key & endpoint)
+app.post('/api/admin/chatbot/test-backup', requireAdmin, async (req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  try {
+    const { message, language } = req.body || {};
+    const result = await chatbotService.testBackupProvider({
+      message: typeof message === 'string' ? message : undefined,
+      language
+    });
+    return res.json(result);
+  } catch (err: any) {
+    // Return 200 with success: false instead of 503 so reverse proxies (e.g. nginx proxy_intercept_errors on 502/503/504)
+    // do not intercept the error response and replace the diagnostic JSON with an HTML warmup/error page.
+    return res.status(200).json({
+      success: false,
+      provider: 'freellmapi',
+      error: err?.message || 'FreeLLMAPI backup test failed.'
+    });
+  }
+});
+
+// Prevent GET/HEAD/other methods on /api/admin/chatbot/test-backup from falling through to SPA HTML fallback
+app.all('/api/admin/chatbot/test-backup', (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  return res.status(405).json({
+    success: false,
+    error: 'Method Not Allowed. Send a POST request to /api/admin/chatbot/test-backup.'
+  });
+});
+
+// Route-scoped JSON error handler so malformed JSON body or middleware errors never emit HTML on /api/admin/chatbot/test-backup
+app.use('/api/admin/chatbot/test-backup', (err: any, _req: Request, res: Response, _next: any) => {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  const status = typeof err?.status === 'number' && err.status >= 400 ? err.status : 400;
+  return res.status(status).json({
+    success: false,
+    error: err?.message || 'Invalid request to /api/admin/chatbot/test-backup.'
+  });
 });
 
 async function saveUploadedImageDataUrl(imageDataUrl: string, prefix: string): Promise<string> {
