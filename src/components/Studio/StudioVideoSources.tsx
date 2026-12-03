@@ -723,7 +723,7 @@ export const StudioVideoSources: React.FC<StudioVideoSourcesProps> = ({
               <div className={sourceType === 'local_video' ? 'md:col-span-5' : 'md:col-span-8'}>
                 <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
                   {sourceType === 'youtube'
-                    ? 'YouTube Watch / Live / Share URL *'
+                    ? 'YouTube Video, Playlist, or Embed Link *'
                     : sourceType === 'local_video'
                     ? 'Local Video Path or MP4 URL *'
                     : 'Local / External Stream Player URL *'}
@@ -744,7 +744,7 @@ export const StudioVideoSources: React.FC<StudioVideoSourcesProps> = ({
                   }}
                   placeholder={
                     sourceType === 'youtube'
-                      ? 'https://www.youtube.com/watch?v=... ya https://youtu.be/...'
+                      ? 'https://www.youtube.com/playlist?list=... , watch?v=... ya <iframe> embed code'
                       : sourceType === 'local_video'
                       ? '/api/media/match.mp4 ya http://localhost:3000/video.mp4'
                       : 'http://localhost:8080/live.html ya https://stream-player-url'
@@ -777,6 +777,43 @@ export const StudioVideoSources: React.FC<StudioVideoSourcesProps> = ({
                 </button>
               </div>
             </div>
+
+            {sourceType === 'youtube' && (
+              <div className="rounded-xl bg-rose-950/20 border border-rose-500/30 p-3 text-[11px] text-slate-300 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-black text-rose-200 flex items-center gap-1.5">
+                    <Youtube className="w-3.5 h-3.5 text-rose-400" />
+                    <span>Official Cricket Playlists (AdSense-Safe YouTube Embeds)</span>
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    Playlist link paste karein — sab videos khud sequence mein chalengi
+                  </span>
+                </div>
+                <p className="text-slate-300/90 leading-relaxed">
+                  Kisi bhi official channel ka <strong>Playlists</strong> tab kholein, Classic Matches / Highlights playlist par click karein, aur URL bar ya Share button se link (<code className="text-rose-200">youtube.com/playlist?list=...</code> ya <code className="text-rose-200">&lt;iframe&gt;</code> embed) copy karke upar paste karein:
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: 'ICC Playlists', href: 'https://www.youtube.com/@ICC/playlists' },
+                    { label: 'PCB (Pakistan) Playlists', href: 'https://www.youtube.com/@PakistanCricketBoard/playlists' },
+                    { label: 'ECB (England) Playlists', href: 'https://www.youtube.com/@englandcricket/playlists' },
+                    { label: 'Cricket Australia Playlists', href: 'https://www.youtube.com/@cricketcomau/playlists' },
+                    { label: 'ECN (Free Live T10)', href: 'https://www.youtube.com/@EuropeanCricketNetwork/streams' }
+                  ].map((ch) => (
+                    <a
+                      key={ch.href}
+                      href={ch.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-rose-500/35 text-rose-200 font-bold text-[10px] transition-colors"
+                    >
+                      <span>{ch.label}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {formValidationPreview && (
               <div className="rounded-xl bg-slate-900 border border-slate-800 p-2.5 flex items-center justify-between gap-3 text-[11px] text-slate-300">

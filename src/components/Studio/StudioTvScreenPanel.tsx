@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { MediaLibraryItem, TvPlaylistItem, TvPlaylistMediaType, TvScreenConfig } from '../../types/cricket';
 import { uploadImageAsset, uploadTvVideoAsset } from '../../services/firebaseContentService';
 import { useContent } from '../../context/ContentContext';
-import { extractYouTubeVideoId, isYouTubeChannelLiveUrl } from '../Common/HoldYouTubePlayer';
+import { extractIframeSrcIfHtml, isYouTubeChannelLiveUrl, parseYouTubeTarget } from '../Common/HoldYouTubePlayer';
 import {
   Tv,
   Power,
@@ -179,31 +179,33 @@ function validateAndNormalizeMediaInput(
     }
   }
 
+  const cleanedYoutube = extractIframeSrcIfHtml(trimmed).trim();
   const looksLikeYouTube =
-    /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(trimmed) ||
+    /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(cleanedYoutube) ||
+    /^(?:PL|UU|FL|RD|OLAK5uy_)[a-zA-Z0-9_-]{10,}$/.test(cleanedYoutube) ||
     selectedType === 'youtube';
 
   if (looksLikeYouTube) {
-    const videoId = extractYouTubeVideoId(trimmed);
-    if (!videoId) {
-      if (isYouTubeChannelLiveUrl(trimmed)) {
+    const ytTarget = parseYouTubeTarget(cleanedYoutube);
+    if (!ytTarget) {
+      if (isYouTubeChannelLiveUrl(cleanedYoutube)) {
         return {
           ok: false,
           error:
-            'Channel /live link embed nahi hota. Video ke Share button se https://youtu.be/... ya https://youtube.com/live/VIDEO_ID copy karke dalein.'
+            'Channel /live link embed nahi hota. Video ya Playlist ke Share button se https://youtu.be/... ya https://youtube.com/playlist?list=... copy karke dalein.'
         };
       }
       return {
         ok: false,
         error:
-          'Galat YouTube link! Sahih format dalein: https://youtube.com/watch?v=... , https://youtu.be/... ya https://youtube.com/live/...'
+          'Galat YouTube link! Sahih format dalein: youtube.com/watch?v=..., youtu.be/..., youtube.com/playlist?list=..., ya <iframe embed>.'
       };
     }
 
     return {
       ok: true,
       mediaType: 'youtube',
-      url: `https://www.youtube.com/watch?v=${videoId}`
+      url: ytTarget.canonicalUrl
     };
   }
 

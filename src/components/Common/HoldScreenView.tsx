@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { HoldScreenConfig, NextMatchNoticeConfig } from '../../types/cricket';
 import { NoMatchAnimation } from './NoMatchAnimation';
-import { HoldYouTubePlayer, extractYouTubeVideoId } from './HoldYouTubePlayer';
+import { HoldYouTubePlayer, parseYouTubeTarget } from './HoldYouTubePlayer';
 
 interface HoldScreenViewProps {
   holdScreen: HoldScreenConfig;
@@ -25,16 +25,16 @@ export const HoldScreenView: React.FC<HoldScreenViewProps> = ({
 }) => {
   const [videoFallbackTriggered, setVideoFallbackTriggered] = useState(false);
 
-  const validVideoIds = useMemo(
+  const validTargets = useMemo(
     () =>
       (holdScreen.videoUrls || [])
-        .map(extractYouTubeVideoId)
-        .filter((id): id is string => Boolean(id)),
+        .map(parseYouTubeTarget)
+        .filter((t): t is NonNullable<typeof t> => Boolean(t)),
     [holdScreen.videoUrls]
   );
 
   // Reset video fallback whenever admin changes playlist, loop, or toggles Video ON
-  const videoSignature = `${holdScreen.videoEnabled}-${holdScreen.videoLoop}-${validVideoIds.join(',')}`;
+  const videoSignature = `${holdScreen.videoEnabled}-${holdScreen.videoLoop}-${validTargets.map((t) => t.canonicalUrl).join(',')}`;
   useEffect(() => {
     setVideoFallbackTriggered(false);
   }, [videoSignature]);
@@ -47,7 +47,7 @@ export const HoldScreenView: React.FC<HoldScreenViewProps> = ({
   const shouldPlayVideo =
     !replaceWithSponsor &&
     holdScreen.videoEnabled &&
-    validVideoIds.length > 0 &&
+    validTargets.length > 0 &&
     !videoFallbackTriggered;
 
   // OBS OVERLAY HOLD MODE: Transparent-friendly broadcast lower-third/banner (no heavy backdrop or embeds)

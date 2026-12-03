@@ -27,6 +27,7 @@ import { BroadcastScorecardDrawer } from './BroadcastScorecardDrawer';
 import { LegalPageType } from '../Legal/LegalPages';
 import { useTheme } from '../../context/ThemeContext';
 import { ThemeToggleButton } from '../Common/ThemeToggleButton';
+import { SiteFooter } from '../Common/SiteFooter';
 import { diagnoseHtmlVideoElement } from '../../utils/videoDiagnostics';
 import { Trophy, Crown, Sparkles, PartyPopper, Award, Newspaper, BookOpen, Volume2, VolumeX, Mic, MicOff, ClipboardList, Smartphone } from 'lucide-react';
 
@@ -829,83 +830,15 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
             </div>
           </div>
         </div>
-        <footer className="relative z-10 max-w-[1440px] mx-auto w-full flex flex-col sm:flex-row items-center justify-between gap-3 text-sm text-slate-600 dark:text-slate-400 border-t border-slate-300 dark:border-slate-800 pt-4">
-          <span>{effectiveMonetization?.siteName || 'Live Cricket HD'} Broadcast</span>
-          <nav className="flex items-center flex-wrap gap-4 font-medium text-slate-700 dark:text-slate-400">
-            <a
-              href="?page=news"
-              onClick={(e) => {
-                if (onOpenNews) {
-                  e.preventDefault();
-                  onOpenNews();
-                }
-              }}
-              className="hover:text-sky-700 dark:hover:text-sky-300 transition-colors"
-            >
-              News
-            </a>
-            <a
-              href="?page=blog"
-              onClick={(e) => {
-                if (onOpenBlog) {
-                  e.preventDefault();
-                  onOpenBlog();
-                }
-              }}
-              className="hover:text-amber-700 dark:hover:text-amber-300 transition-colors"
-            >
-              Blog
-            </a>
-            <a
-              href="?page=about"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('about');
-                }
-              }}
-              className="hover:text-slate-950 dark:hover:text-white transition-colors"
-            >
-              About
-            </a>
-            <a
-              href="?page=privacy"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('privacy');
-                }
-              }}
-              className="hover:text-slate-950 dark:hover:text-white transition-colors"
-            >
-              Privacy Policy
-            </a>
-            <a
-              href="?page=terms"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('terms');
-                }
-              }}
-              className="hover:text-slate-950 dark:hover:text-white transition-colors"
-            >
-              Terms
-            </a>
-            <a
-              href="?page=contact"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('contact');
-                }
-              }}
-              className="hover:text-slate-950 dark:hover:text-white transition-colors"
-            >
-              Contact
-            </a>
-          </nav>
-        </footer>
+        <SiteFooter
+          siteName={effectiveMonetization?.siteName || 'Live Cricket HD'}
+          subtitle="Broadcast"
+          maxWidthClass="max-w-[1440px]"
+          showEditorialLinks
+          onOpenLegalPage={onOpenLegalPage}
+          onOpenNews={onOpenNews}
+          onOpenBlog={onOpenBlog}
+        />
       </div>
     );
   }
@@ -979,83 +912,15 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
             />
           </>
         )}
-        <footer className="relative z-10 max-w-[1440px] mx-auto w-full flex flex-col sm:flex-row items-center justify-between gap-3 text-sm text-slate-600 dark:text-slate-400 border-t border-slate-300 dark:border-slate-800 pt-4">
-          <span>{effectiveMonetization?.siteName || 'Live Cricket HD'} Broadcast</span>
-          <nav className="flex items-center flex-wrap gap-4 font-medium text-slate-700 dark:text-slate-400">
-            <a
-              href="?page=news"
-              onClick={(e) => {
-                if (onOpenNews) {
-                  e.preventDefault();
-                  onOpenNews();
-                }
-              }}
-              className="hover:text-sky-700 dark:hover:text-sky-300 transition-colors"
-            >
-              News
-            </a>
-            <a
-              href="?page=blog"
-              onClick={(e) => {
-                if (onOpenBlog) {
-                  e.preventDefault();
-                  onOpenBlog();
-                }
-              }}
-              className="hover:text-amber-700 dark:hover:text-amber-300 transition-colors"
-            >
-              Blog
-            </a>
-            <a
-              href="?page=about"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('about');
-                }
-              }}
-              className="hover:text-slate-950 dark:hover:text-white transition-colors"
-            >
-              About
-            </a>
-            <a
-              href="?page=privacy"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('privacy');
-                }
-              }}
-              className="hover:text-slate-950 dark:hover:text-white transition-colors"
-            >
-              Privacy Policy
-            </a>
-            <a
-              href="?page=terms"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('terms');
-                }
-              }}
-              className="hover:text-slate-950 dark:hover:text-white transition-colors"
-            >
-              Terms
-            </a>
-            <a
-              href="?page=contact"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('contact');
-                }
-              }}
-              className="hover:text-slate-950 dark:hover:text-white transition-colors"
-            >
-              Contact
-            </a>
-          </nav>
-        </footer>
+        <SiteFooter
+          siteName={effectiveMonetization?.siteName || 'Live Cricket HD'}
+          subtitle="Broadcast"
+          maxWidthClass="max-w-[1440px]"
+          showEditorialLinks
+          onOpenLegalPage={onOpenLegalPage}
+          onOpenNews={onOpenNews}
+          onOpenBlog={onOpenBlog}
+        />
       </div>
     );
   }
@@ -1195,83 +1060,15 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
             />
           </>
         )}
-        <footer className="relative z-10 max-w-[1440px] mx-auto w-full flex flex-col sm:flex-row items-center justify-between gap-3 text-sm text-slate-600 dark:text-slate-400 border-t border-slate-300 dark:border-slate-800 pt-4">
-          <span>{effectiveMonetization?.siteName || 'Live Cricket HD'} Broadcast</span>
-          <nav className="flex items-center flex-wrap gap-4 font-medium text-slate-700 dark:text-slate-400">
-            <a
-              href="?page=news"
-              onClick={(e) => {
-                if (onOpenNews) {
-                  e.preventDefault();
-                  onOpenNews();
-                }
-              }}
-              className="hover:text-sky-700 dark:hover:text-sky-300 transition-colors"
-            >
-              News
-            </a>
-            <a
-              href="?page=blog"
-              onClick={(e) => {
-                if (onOpenBlog) {
-                  e.preventDefault();
-                  onOpenBlog();
-                }
-              }}
-              className="hover:text-amber-700 dark:hover:text-amber-300 transition-colors"
-            >
-              Blog
-            </a>
-            <a
-              href="?page=about"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('about');
-                }
-              }}
-              className="hover:text-slate-950 dark:hover:text-white transition-colors"
-            >
-              About
-            </a>
-            <a
-              href="?page=privacy"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('privacy');
-                }
-              }}
-              className="hover:text-slate-950 dark:hover:text-white transition-colors"
-            >
-              Privacy Policy
-            </a>
-            <a
-              href="?page=terms"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('terms');
-                }
-              }}
-              className="hover:text-slate-950 dark:hover:text-white transition-colors"
-            >
-              Terms
-            </a>
-            <a
-              href="?page=contact"
-              onClick={(e) => {
-                if (onOpenLegalPage) {
-                  e.preventDefault();
-                  onOpenLegalPage('contact');
-                }
-              }}
-              className="hover:text-slate-950 dark:hover:text-white transition-colors"
-            >
-              Contact
-            </a>
-          </nav>
-        </footer>
+        <SiteFooter
+          siteName={effectiveMonetization?.siteName || 'Live Cricket HD'}
+          subtitle="Broadcast"
+          maxWidthClass="max-w-[1440px]"
+          showEditorialLinks
+          onOpenLegalPage={onOpenLegalPage}
+          onOpenNews={onOpenNews}
+          onOpenBlog={onOpenBlog}
+        />
       </div>
     );
   }
@@ -2057,90 +1854,27 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
       )}
 
       {/* Slim Footer Broadcast Bar, Social Sharing, News/Blog & Legal Links */}
-      <footer className="relative z-10 max-w-[1520px] mx-auto w-full flex flex-col lg:flex-row items-center justify-between gap-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400 border-t border-slate-300 dark:border-slate-800 pt-2.5 shrink-0">
-        <div className="flex items-center gap-2.5 flex-wrap justify-center lg:justify-start">
-          <span className="text-slate-900 dark:text-slate-200 font-semibold">{effectiveMonetization?.siteName || 'Live Cricket HD'} Broadcast</span>
-          <span className="hidden sm:inline text-slate-400 dark:text-slate-600">•</span>
-          <span className="font-score text-slate-600 dark:text-slate-400">MATCH #{displayMatch.matchId || 'LIVE'}</span>
-        </div>
-
-        <SocialShareBar match={displayMatch} />
-
-        <nav className="flex items-center flex-wrap justify-center gap-5 font-medium text-slate-700 dark:text-slate-300">
-          <a
-            href="?page=news"
-            onClick={(e) => {
-              if (onOpenNews) {
-                e.preventDefault();
-                onOpenNews();
-              }
-            }}
-            className="hover:text-sky-700 dark:hover:text-sky-300 transition-colors"
-          >
-            News
-          </a>
-          <a
-            href="?page=blog"
-            onClick={(e) => {
-              if (onOpenBlog) {
-                e.preventDefault();
-                onOpenBlog();
-              }
-            }}
-            className="hover:text-amber-700 dark:hover:text-amber-300 transition-colors"
-          >
-            Blog
-          </a>
-          <a
-            href="?page=about"
-            onClick={(e) => {
-              if (onOpenLegalPage) {
-                e.preventDefault();
-                onOpenLegalPage('about');
-              }
-            }}
-            className="hover:text-slate-950 dark:hover:text-white transition-colors"
-          >
-            About
-          </a>
-          <a
-            href="?page=privacy"
-            onClick={(e) => {
-              if (onOpenLegalPage) {
-                e.preventDefault();
-                onOpenLegalPage('privacy');
-              }
-            }}
-            className="hover:text-slate-950 dark:hover:text-white transition-colors"
-          >
-            Privacy Policy
-          </a>
-          <a
-            href="?page=terms"
-            onClick={(e) => {
-              if (onOpenLegalPage) {
-                e.preventDefault();
-                onOpenLegalPage('terms');
-              }
-            }}
-            className="hover:text-slate-950 dark:hover:text-white transition-colors"
-          >
-            Terms
-          </a>
-          <a
-            href="?page=contact"
-            onClick={(e) => {
-              if (onOpenLegalPage) {
-                e.preventDefault();
-                onOpenLegalPage('contact');
-              }
-            }}
-            className="hover:text-slate-950 dark:hover:text-white transition-colors"
-          >
-            Contact
-          </a>
-        </nav>
-      </footer>
+      <SiteFooter
+        siteName={effectiveMonetization?.siteName || 'Live Cricket HD'}
+        subtitle="Broadcast"
+        maxWidthClass="max-w-[1520px]"
+        showEditorialLinks
+        onOpenLegalPage={onOpenLegalPage}
+        onOpenNews={onOpenNews}
+        onOpenBlog={onOpenBlog}
+        leftSlot={
+          <>
+            <span className="text-slate-900 dark:text-slate-200 font-semibold">
+              {effectiveMonetization?.siteName || 'Live Cricket HD'} Broadcast
+            </span>
+            <span className="hidden sm:inline text-slate-400 dark:text-slate-600">•</span>
+            <span className="font-score text-slate-600 dark:text-slate-400">
+              MATCH #{displayMatch.matchId || 'LIVE'}
+            </span>
+          </>
+        }
+        centerSlot={<SocialShareBar match={displayMatch} />}
+      />
 
       {/* Expandable Full Scorecard & Playing XI Slide-Over Drawer */}
       <BroadcastScorecardDrawer

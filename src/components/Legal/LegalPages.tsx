@@ -1,8 +1,9 @@
 import React from 'react';
 import { ThemeToggleButton } from '../Common/ThemeToggleButton';
-import { ArrowLeft, ShieldCheck, FileText, Mail, Cookie, Globe, Info } from 'lucide-react';
+import { SiteFooter } from '../Common/SiteFooter';
+import { ArrowLeft, ShieldCheck, FileText, Mail, Cookie, Globe, Info, AlertTriangle } from 'lucide-react';
 
-export type LegalPageType = 'about' | 'privacy' | 'terms' | 'contact';
+export type LegalPageType = 'about' | 'privacy' | 'terms' | 'contact' | 'disclaimer';
 
 interface LegalPagesProps {
   page: LegalPageType;
@@ -30,47 +31,32 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
             <span>Back to Live Broadcast</span>
           </button>
 
-          <nav className="flex items-center gap-1.5 text-xs flex-wrap">
-            <button
-              onClick={() => onNavigatePage('about')}
-              className={`px-3 py-1.5 rounded-lg font-semibold transition-colors ${
-                page === 'about'
-                  ? 'bg-slate-900 text-white border border-slate-900 dark:bg-slate-800 dark:border-slate-700'
-                  : 'text-slate-700 hover:text-slate-950 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              About Us
-            </button>
-            <button
-              onClick={() => onNavigatePage('privacy')}
-              className={`px-3 py-1.5 rounded-lg font-semibold transition-colors ${
-                page === 'privacy'
-                  ? 'bg-slate-900 text-white border border-slate-900 dark:bg-slate-800 dark:border-slate-700'
-                  : 'text-slate-700 hover:text-slate-950 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              Privacy Policy
-            </button>
-            <button
-              onClick={() => onNavigatePage('terms')}
-              className={`px-3 py-1.5 rounded-lg font-semibold transition-colors ${
-                page === 'terms'
-                  ? 'bg-slate-900 text-white border border-slate-900 dark:bg-slate-800 dark:border-slate-700'
-                  : 'text-slate-700 hover:text-slate-950 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              Terms
-            </button>
-            <button
-              onClick={() => onNavigatePage('contact')}
-              className={`px-3 py-1.5 rounded-lg font-semibold transition-colors ${
-                page === 'contact'
-                  ? 'bg-slate-900 text-white border border-slate-900 dark:bg-slate-800 dark:border-slate-700'
-                  : 'text-slate-700 hover:text-slate-950 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              Contact
-            </button>
+          <nav className="flex items-center gap-1.5 text-xs flex-wrap" aria-label="Legal Navigation">
+            {(
+              [
+                { id: 'about', label: 'About Us' },
+                { id: 'contact', label: 'Contact' },
+                { id: 'privacy', label: 'Privacy Policy' },
+                { id: 'terms', label: 'Terms' },
+                { id: 'disclaimer', label: 'Disclaimer' }
+              ] as Array<{ id: LegalPageType; label: string }>
+            ).map((item) => (
+              <a
+                key={item.id}
+                href={`?page=${item.id}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigatePage(item.id);
+                }}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors ${
+                  page === item.id
+                    ? 'bg-slate-900 text-white border border-slate-900 dark:bg-slate-800 dark:border-slate-700'
+                    : 'text-slate-700 hover:text-slate-950 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                {item.label}
+              </a>
+            ))}
             <ThemeToggleButton variant="broadcast" />
           </nav>
         </div>
@@ -151,10 +137,10 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 <span>Cookies &amp; Google AdSense</span>
               </h2>
               <p>
-                We use Google AdSense and third-party advertising partners to display advertisements on our public broadcast pages. Third-party vendors, including Google, use cookies (such as the DoubleClick DART cookie) to serve ads based on a user&apos;s prior visits to this website or other websites on the internet.
+                We use Google AdSense and third-party advertising vendors to display advertisements on our public broadcast pages. Third-party vendors, including Google, use cookies (such as the DoubleClick DART cookie) to serve ads based on a user&apos;s prior visits to this website or other websites on the internet.
               </p>
               <p>
-                Google&apos;s use of advertising cookies enables it and its partners to serve ads to our users based on their visit to {siteName} and/or other sites on the Internet. Users may opt out of personalized advertising by visiting{' '}
+                Google&apos;s use of advertising cookies enables it and its partners to serve ads to our users based on their visit to {siteName} and/or other sites on the Internet. Visitors can manage cookie consent using our cookie banner (choosing essential cookies only or accepting advertising cookies) and may opt out of personalized advertising by visiting{' '}
                 <a
                   href="https://adssettings.google.com"
                   target="_blank"
@@ -311,7 +297,61 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
             </div>
           </article>
         )}
+
+        {page === 'disclaimer' && (
+          <article className="bg-white dark:bg-slate-900/80 border border-slate-300 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-md dark:shadow-2xl space-y-6">
+            <div className="flex items-center gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+              <div className="p-2.5 rounded-xl bg-amber-100 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-500/30">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div>
+                <h1 className="text-2xl sm:text-3xl font-black text-slate-950 dark:text-white tracking-tight">
+                  Disclaimer
+                </h1>
+                <p className="text-xs text-slate-600 dark:text-slate-400 font-mono mt-0.5">
+                  {siteName} • Data Attribution &amp; Non-Affiliation Notice
+                </p>
+              </div>
+            </div>
+
+            <section className="space-y-2 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              <h2 className="text-base font-bold text-slate-950 dark:text-white">Third-Party Scores &amp; News Sources</h2>
+              <p>
+                All live cricket scores, match scorecards, player statistics, fixtures, and sports news updates displayed on <strong>{siteName}</strong> come from third-party data providers and public news sources. This information is provided strictly for general informational and sports entertainment purposes without any warranty of completeness or real-time accuracy.
+              </p>
+            </section>
+
+            <section className="space-y-2 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              <h2 className="text-base font-bold text-slate-950 dark:text-white">No Official Affiliation</h2>
+              <p>
+                <strong>{siteName}</strong> is an independent website and is <strong>not affiliated with, endorsed by, sponsored by, or officially connected with the ICC (International Cricket Council), PCB (Pakistan Cricket Board), BBC (British Broadcasting Corporation), or CREX</strong>, nor with any cricket board, tournament organizer, league, or broadcaster.
+              </p>
+              <p>
+                All third-party team names, player names, trademarks, service marks, and news source attributions remain the property of their respective owners.
+              </p>
+            </section>
+
+            <section className="bg-slate-100 dark:bg-slate-950/70 border border-slate-300 dark:border-slate-800 rounded-2xl p-4 text-xs text-slate-700 dark:text-slate-300 space-y-1">
+              <div className="font-bold text-slate-950 dark:text-white">Corrections or Inquiries</div>
+              <p>
+                If you notice an attribution error or wish to request a correction, please email{' '}
+                <a href={`mailto:${contactEmail}`} className="text-blue-700 dark:text-blue-400 underline">
+                  {contactEmail}
+                </a>
+                .
+              </p>
+            </section>
+          </article>
+        )}
       </main>
+
+      <div className="max-w-4xl w-full mx-auto px-4 sm:px-6 pb-6">
+        <SiteFooter
+          siteName={siteName}
+          maxWidthClass="max-w-4xl"
+          onOpenLegalPage={onNavigatePage}
+        />
+      </div>
     </div>
   );
 };

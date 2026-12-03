@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Eye, EyeOff, Film, Globe, Play, Youtube } from 'lucide-react';
 import { VideoSourceType } from '../../types/cricket';
 import { buildApiUrl } from '../../services/api';
-import { extractYouTubeVideoId } from '../Common/HoldYouTubePlayer';
+import { extractYouTubeVideoId, parseYouTubeTarget } from '../Common/HoldYouTubePlayer';
 
 interface VideoSourceThumbnailProps {
   name: string;
@@ -91,7 +91,9 @@ export const VideoSourceThumbnail: React.FC<VideoSourceThumbnailProps> = ({
   size = 'md',
   onTogglePreview
 }) => {
-  const youtubeId = useMemo(() => extractYouTubeVideoId(url), [url]);
+  const youtubeTarget = useMemo(() => parseYouTubeTarget(url), [url]);
+  const youtubeId = useMemo(() => youtubeTarget?.videoId || extractYouTubeVideoId(url), [youtubeTarget, url]);
+  const isYoutubePlaylist = youtubeTarget?.kind === 'playlist';
   const resolvedUrl = useMemo(() => resolveMediaUrl(url), [url]);
   const descriptor = useMemo(() => parseStreamDescriptor(url), [url]);
   const durationLabel = useMemo(() => formatDurationLabel(durationSec), [durationSec]);
@@ -282,11 +284,11 @@ export const VideoSourceThumbnail: React.FC<VideoSourceThumbnailProps> = ({
             <TypeIcon className="w-3.5 h-3.5 shrink-0 opacity-90" />
           )}
           <span className="text-[9px] font-black uppercase tracking-wider truncate text-white/90">
-            {descriptor.extLabel}
+            {isYoutubePlaylist ? 'PLAYLIST' : descriptor.extLabel}
           </span>
         </div>
         <span className="text-[9px] font-mono text-slate-300/85 truncate max-w-full mt-0.5 px-1">
-          {descriptor.hostname}
+          {isYoutubePlaylist ? youtubeTarget?.playlistId?.slice(0, 18) : descriptor.hostname}
         </span>
       </div>
     );
@@ -308,7 +310,15 @@ export const VideoSourceThumbnail: React.FC<VideoSourceThumbnailProps> = ({
             : 'bg-cyan-600/90 text-white'
         }`}
       >
-        {isOnAir ? 'LIVE' : sourceType === 'youtube' ? 'YT' : sourceType === 'local_video' ? 'MP4' : 'URL'}
+        {isOnAir
+          ? 'LIVE'
+          : isYoutubePlaylist
+          ? 'YT LIST'
+          : sourceType === 'youtube'
+          ? 'YT'
+          : sourceType === 'local_video'
+          ? 'MP4'
+          : 'URL'}
       </span>
 
       {/* Bottom-right duration badge */}

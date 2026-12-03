@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { MatchState, ActiveMatchConfig, MonetizationConfig, LiveViewerStats } from './types/cricket';
 import {
   fetchActiveMatch,
@@ -11,18 +11,43 @@ import {
 import { nativeNotifications } from './services/nativeNotifications';
 import { useContent } from './context/ContentContext';
 import { ThemeProvider } from './context/ThemeContext';
-import { AndroidAppView } from './components/AndroidApp/AndroidAppView';
-import { StudioAdmin } from './components/Studio/StudioAdmin';
-import { OBSOverlay } from './components/OBS/OBSOverlay';
-import { BroadcastView } from './components/Broadcast/BroadcastView';
 import { syncAdSenseHeadTags } from './components/Broadcast/AdSlot';
-import { LegalPages, LegalPageType } from './components/Legal/LegalPages';
-import { NewsPage } from './components/Public/NewsPage';
-import { BlogListPage, BlogArticlePage } from './components/Public/BlogPages';
+import { LegalPageType } from './components/Legal/LegalPages';
 import { OfflineIndicator } from './components/PWA/OfflineIndicator';
-import { AiNewsStudioTV } from './components/Broadcast/AiNewsStudioTV';
-import { CricketChatbotWidget } from './components/Common/CricketChatbotWidget';
+import { CookieConsentBanner } from './components/Common/CookieConsentBanner';
+import { applyPageSeoMeta } from './utils/seo';
 import { Lock, X } from 'lucide-react';
+
+const AndroidAppView = lazy(() =>
+  import('./components/AndroidApp/AndroidAppView').then((m) => ({ default: m.AndroidAppView }))
+);
+const StudioAdmin = lazy(() =>
+  import('./components/Studio/StudioAdmin').then((m) => ({ default: m.StudioAdmin }))
+);
+const OBSOverlay = lazy(() =>
+  import('./components/OBS/OBSOverlay').then((m) => ({ default: m.OBSOverlay }))
+);
+const BroadcastView = lazy(() =>
+  import('./components/Broadcast/BroadcastView').then((m) => ({ default: m.BroadcastView }))
+);
+const LegalPages = lazy(() =>
+  import('./components/Legal/LegalPages').then((m) => ({ default: m.LegalPages }))
+);
+const NewsPage = lazy(() =>
+  import('./components/Public/NewsPage').then((m) => ({ default: m.NewsPage }))
+);
+const BlogListPage = lazy(() =>
+  import('./components/Public/BlogPages').then((m) => ({ default: m.BlogListPage }))
+);
+const BlogArticlePage = lazy(() =>
+  import('./components/Public/BlogPages').then((m) => ({ default: m.BlogArticlePage }))
+);
+const AiNewsStudioTV = lazy(() =>
+  import('./components/Broadcast/AiNewsStudioTV').then((m) => ({ default: m.AiNewsStudioTV }))
+);
+const CricketChatbotWidget = lazy(() =>
+  import('./components/Common/CricketChatbotWidget').then((m) => ({ default: m.CricketChatbotWidget }))
+);
 
 type ActiveView = 'broadcast' | 'admin' | 'overlay' | 'android' | 'news-tv';
 type PublicPageType = LegalPageType | 'news' | 'blog';
@@ -65,7 +90,15 @@ function getInitialPublicRoute(): { page: PublicPageType | null; article: string
   const params = new URLSearchParams(window.location.search);
   const p = params.get('page')?.toLowerCase();
   const article = params.get('article');
-  if (p === 'about' || p === 'privacy' || p === 'terms' || p === 'contact' || p === 'news' || p === 'blog') {
+  if (
+    p === 'about' ||
+    p === 'privacy' ||
+    p === 'terms' ||
+    p === 'contact' ||
+    p === 'disclaimer' ||
+    p === 'news' ||
+    p === 'blog'
+  ) {
     return { page: p, article: p === 'blog' ? article : null };
   }
   return { page: null, article: null };
@@ -382,55 +415,161 @@ export default function App() {
     });
   }, [currentView, effectiveMonetization]);
 
-  // Public Standalone Pages (?page=news, ?page=blog, ?page=about|privacy|terms|contact)
-  if (currentView === 'broadcast' && publicRoute.page === 'news') {
+  // Dynamic SEO title & meta description for every public page
+  useEffect(() => {
+    const siteName = effectiveMonetization?.siteName?.trim() || 'Live Cricket HD';
+    if (currentView === 'admin') {
+      document.title = `${siteName} Studio Admin`;
+      return;
+    }
+    if (currentView === 'overlay') {
+      document.title = `${siteName} Broadcast Overlay`;
+      return;
+    }
+
+    if (publicRoute.page === 'news') {
+      applyPageSeoMeta({
+        title: `Cricket News & Breaking Updates – ${siteName}`,
+        description: `Latest international and domestic cricket news, squad announcements, match updates, and verified sports headlines on ${siteName}.`
+      });
+      return;
+    }
+    if (publicRoute.page === 'blog') {
+      if (publicRoute.article) return; // Handled dynamically by BlogArticlePage
+      applyPageSeoMeta({
+        title: `Cricket Analysis, Guides & Blog – ${siteName}`,
+        description: `Read original cricket match analysis, DLS and Net Run Rate guides, pitch breakdowns, and tactical articles on ${siteName}.`
+      });
+      return;
+    }
+    if (publicRoute.page === 'about') {
+      applyPageSeoMeta({
+        title: `About Us – ${siteName}`,
+        description: `Learn about ${siteName}, our independent live cricket score coverage, editorial standards, and match analytics.`
+      });
+      return;
+    }
+    if (publicRoute.page === 'contact') {
+      applyPageSeoMeta({
+        title: `Contact Us – ${siteName}`,
+        description: `Contact ${siteName} for live cricket coverage inquiries, privacy requests, content corrections, or sponsorship details.`
+      });
+      return;
+    }
+    if (publicRoute.page === 'privacy') {
+      applyPageSeoMeta({
+        title: `Privacy Policy – ${siteName}`,
+        description: `Read the ${siteName} Privacy Policy covering cookies, Google AdSense, third-party advertising vendors, and privacy choices.`
+      });
+      return;
+    }
+    if (publicRoute.page === 'terms') {
+      applyPageSeoMeta({
+        title: `Terms of Service – ${siteName}`,
+        description: `Review the Terms of Service for accessing live cricket scores, sports news, and public pages on ${siteName}.`
+      });
+      return;
+    }
+    if (publicRoute.page === 'disclaimer') {
+      applyPageSeoMeta({
+        title: `Disclaimer – ${siteName}`,
+        description: `Disclaimer: cricket scores and news on ${siteName} come from third-party sources and the site is not affiliated with ICC, PCB, BBC, or CREX.`
+      });
+      return;
+    }
+    if (currentView === 'news-tv') {
+      applyPageSeoMeta({
+        title: `Urdu Sports News Studio TV – ${siteName}`,
+        description: `Watch live sports news headlines and Urdu cricket bulletins on ${siteName}.`
+      });
+      return;
+    }
+    if (currentView === 'android') {
+      applyPageSeoMeta({
+        title: `${siteName} Mobile – Ball-by-Ball Live Scoreboard`,
+        description: `Follow live ball-by-ball cricket scores, batter & bowler stats, over summaries, and breaking cricket news on ${siteName}.`
+      });
+      return;
+    }
+
+    applyPageSeoMeta({
+      title: `${siteName} – Live Cricket Scores, Commentary & News`,
+      description: `Watch real-time cricket scoreboards, live match commentary, run-rate charts, and verified cricket news updates on ${siteName}.`
+    });
+  }, [currentView, publicRoute.page, publicRoute.article, effectiveMonetization?.siteName]);
+
+  const routeFallback = (
+    <div className="min-h-screen bg-slate-100 dark:bg-[#030712] flex items-center justify-center p-6 text-slate-600 dark:text-slate-300 text-xs font-semibold">
+      Loading {effectiveMonetization?.siteName || 'Live Cricket HD'}...
+    </div>
+  );
+
+  // Public Standalone Pages (?page=news, ?page=blog, ?page=about|privacy|terms|contact|disclaimer)
+  const isPublicStandaloneEligible = currentView === 'broadcast' || currentView === 'android';
+
+  if (isPublicStandaloneEligible && publicRoute.page === 'news') {
     return (
-      <NewsPage
-        siteName={effectiveMonetization?.siteName}
-        onBackToBroadcast={() => navigatePublicPage(null)}
-        onOpenBlog={() => navigatePublicPage('blog')}
-        onOpenLegalPage={navigateLegalPage}
-      />
+      <ThemeProvider>
+        <Suspense fallback={routeFallback}>
+          <NewsPage
+            siteName={effectiveMonetization?.siteName}
+            onBackToBroadcast={() => navigatePublicPage(null)}
+            onOpenBlog={() => navigatePublicPage('blog')}
+            onOpenLegalPage={navigateLegalPage}
+          />
+        </Suspense>
+        <CookieConsentBanner onOpenPrivacyPolicy={navigateLegalPage} />
+      </ThemeProvider>
     );
   }
 
-  if (currentView === 'broadcast' && publicRoute.page === 'blog') {
-    if (publicRoute.article) {
-      return (
-        <BlogArticlePage
-          articleSlugOrId={publicRoute.article}
-          siteName={effectiveMonetization?.siteName}
-          onBackToBlogList={() => navigatePublicPage('blog', null)}
-          onBackToBroadcast={() => navigatePublicPage(null)}
-          onOpenLegalPage={navigateLegalPage}
-        />
-      );
-    }
+  if (isPublicStandaloneEligible && publicRoute.page === 'blog') {
     return (
-      <BlogListPage
-        siteName={effectiveMonetization?.siteName}
-        onSelectArticle={(slugOrId) => navigatePublicPage('blog', slugOrId)}
-        onBackToBroadcast={() => navigatePublicPage(null)}
-        onOpenNews={() => navigatePublicPage('news')}
-        onOpenLegalPage={navigateLegalPage}
-      />
+      <ThemeProvider>
+        <Suspense fallback={routeFallback}>
+          {publicRoute.article ? (
+            <BlogArticlePage
+              articleSlugOrId={publicRoute.article}
+              siteName={effectiveMonetization?.siteName}
+              onBackToBlogList={() => navigatePublicPage('blog', null)}
+              onBackToBroadcast={() => navigatePublicPage(null)}
+              onOpenLegalPage={navigateLegalPage}
+            />
+          ) : (
+            <BlogListPage
+              siteName={effectiveMonetization?.siteName}
+              onSelectArticle={(slugOrId) => navigatePublicPage('blog', slugOrId)}
+              onBackToBroadcast={() => navigatePublicPage(null)}
+              onOpenNews={() => navigatePublicPage('news')}
+              onOpenLegalPage={navigateLegalPage}
+            />
+          )}
+        </Suspense>
+        <CookieConsentBanner onOpenPrivacyPolicy={navigateLegalPage} />
+      </ThemeProvider>
     );
   }
 
   if (
-    currentView === 'broadcast' &&
+    isPublicStandaloneEligible &&
     (publicRoute.page === 'about' ||
       publicRoute.page === 'privacy' ||
       publicRoute.page === 'terms' ||
-      publicRoute.page === 'contact')
+      publicRoute.page === 'contact' ||
+      publicRoute.page === 'disclaimer')
   ) {
     return (
-      <LegalPages
-        page={publicRoute.page}
-        siteName={effectiveMonetization?.siteName}
-        contactEmail={effectiveMonetization?.contactEmail}
-        onNavigatePage={navigateLegalPage}
-      />
+      <ThemeProvider>
+        <Suspense fallback={routeFallback}>
+          <LegalPages
+            page={publicRoute.page}
+            siteName={effectiveMonetization?.siteName}
+            contactEmail={effectiveMonetization?.contactEmail}
+            onNavigatePage={navigateLegalPage}
+          />
+        </Suspense>
+        <CookieConsentBanner onOpenPrivacyPolicy={navigateLegalPage} />
+      </ThemeProvider>
     );
   }
 
@@ -450,79 +589,90 @@ export default function App() {
         {/* Offline Toast Indicator (hidden on OBS overlay) */}
         {!isObsOverlay && <OfflineIndicator />}
 
-      {/* Main View Render - Default is Public Broadcast with NO top navigation bar or admin button */}
-      {currentView === 'broadcast' && (
-        <BroadcastView
-          match={effectiveMatch}
-          monetization={effectiveMonetization}
-          isLoading={isLoading}
-          hideAppDownload={isAndroidView}
-          animationsEnabled={effectiveMonetization?.broadcastSettings?.animationsEnabled ?? true}
-          onOpenLegalPage={navigateLegalPage}
-          onOpenNews={() => navigatePublicPage('news')}
-          onOpenBlog={() => navigatePublicPage('blog')}
-          onSecretAdminTrigger={openAdminKeyModal}
-          onSwitchToMobile={() => switchViewMode('android')}
-        />
-      )}
-
-      {/* Hidden Link / Secret Key: Studio Admin with PIN protection + Cloud Sync - NO ADS */}
-      {currentView === 'admin' && (
-        <div className="min-h-screen py-4 sm:py-6">
-          <StudioAdmin
-            match={matchState}
-            config={matchConfig}
-            viewerStats={viewerStats}
-            onRefresh={refreshMatch}
-            onViewBroadcast={() => switchViewMode('broadcast')}
-            onViewMobile={() => switchViewMode('android')}
-            onExitAdmin={() => {
-              if (typeof window !== 'undefined') {
-                const url = new URL(window.location.href);
-                const v = url.searchParams.get('view')?.toLowerCase();
-                if (v === 'admin' || v === 'studio') {
-                  url.searchParams.delete('view');
-                  window.history.replaceState({}, '', url.toString());
-                }
-              }
-              setCurrentView(returnViewRef.current);
-            }}
-          />
-        </div>
-      )}
-
-      {/* Hidden Link: ?view=overlay (Clean OBS Browser Source overlay - NO ADS) */}
-      {currentView === 'overlay' && (
-        <div className="w-full min-h-screen bg-transparent">
-          <OBSOverlay
+      <Suspense fallback={isObsOverlay ? null : routeFallback}>
+        {/* Main View Render - Default is Public Broadcast with NO top navigation bar or admin button */}
+        {currentView === 'broadcast' && (
+          <BroadcastView
             match={effectiveMatch}
+            monetization={effectiveMonetization}
+            isLoading={isLoading}
+            hideAppDownload={isAndroidView}
             animationsEnabled={effectiveMonetization?.broadcastSettings?.animationsEnabled ?? true}
-            broadcastSettings={effectiveMonetization?.broadcastSettings}
+            onOpenLegalPage={navigateLegalPage}
+            onOpenNews={() => navigatePublicPage('news')}
+            onOpenBlog={() => navigatePublicPage('blog')}
+            onSecretAdminTrigger={openAdminKeyModal}
+            onSwitchToMobile={() => switchViewMode('android')}
           />
-        </div>
-      )}
+        )}
 
-      {/* Standalone DATA VAULT SPORTS HD AI News TV Link (?view=news-tv) */}
-      {currentView === 'news-tv' && (
-        <AiNewsStudioTV fullScreen />
-      )}
+        {/* Hidden Link / Secret Key: Studio Admin with PIN protection + Cloud Sync - NEVER SHOW ADS */}
+        {currentView === 'admin' && (
+          <div className="min-h-screen py-4 sm:py-6">
+            <StudioAdmin
+              match={matchState}
+              config={matchConfig}
+              viewerStats={viewerStats}
+              onRefresh={refreshMatch}
+              onViewBroadcast={() => switchViewMode('broadcast')}
+              onViewMobile={() => switchViewMode('android')}
+              onExitAdmin={() => {
+                if (typeof window !== 'undefined') {
+                  const url = new URL(window.location.href);
+                  const v = url.searchParams.get('view')?.toLowerCase();
+                  if (v === 'admin' || v === 'studio') {
+                    url.searchParams.delete('view');
+                    window.history.replaceState({}, '', url.toString());
+                  }
+                }
+                setCurrentView(returnViewRef.current);
+              }}
+            />
+          </div>
+        )}
 
-      {/* Mobile App View (Auto-selected on mobile screens or ?view=android) */}
-      {currentView === 'android' && (
-        <AndroidAppView
-          match={effectiveMatch}
-          config={matchConfig}
-          monetization={effectiveMonetization}
-          isLoading={isLoading}
-          onRefresh={refreshMatch}
-          onSecretAdminTrigger={openAdminKeyModal}
-          onSwitchToBroadcast={() => switchViewMode('broadcast')}
-        />
-      )}
+        {/* Hidden Link: ?view=overlay (Clean OBS Browser Source overlay - NO ADS) */}
+        {currentView === 'overlay' && (
+          <div className="w-full min-h-screen bg-transparent">
+            <OBSOverlay
+              match={effectiveMatch}
+              animationsEnabled={effectiveMonetization?.broadcastSettings?.animationsEnabled ?? true}
+              broadcastSettings={effectiveMonetization?.broadcastSettings}
+            />
+          </div>
+        )}
 
-      {/* Floating Cricket AI Match Assistant (English / Urdu / Hindi + CREX Live + Gemini -> FreeLLMAPI Backup) */}
+        {/* Standalone DATA VAULT SPORTS HD AI News TV Link (?view=news-tv) */}
+        {currentView === 'news-tv' && (
+          <AiNewsStudioTV fullScreen />
+        )}
+
+        {/* Mobile App View (Auto-selected on mobile screens or ?view=android) */}
+        {currentView === 'android' && (
+          <AndroidAppView
+            match={effectiveMatch}
+            config={matchConfig}
+            monetization={effectiveMonetization}
+            isLoading={isLoading}
+            onRefresh={refreshMatch}
+            onSecretAdminTrigger={openAdminKeyModal}
+            onSwitchToBroadcast={() => switchViewMode('broadcast')}
+            onOpenLegalPage={navigateLegalPage}
+          />
+        )}
+
+        {/* Floating Cricket AI Match Assistant (English / Urdu / Hindi + CREX Live + Gemini -> FreeLLMAPI Backup) */}
+        {!isObsOverlay && !isAdminView && (
+          <CricketChatbotWidget currentMatch={effectiveMatch} />
+        )}
+      </Suspense>
+
+      {/* Simple Cookie Consent Banner (Public pages only, never on admin or OBS overlay) */}
       {!isObsOverlay && !isAdminView && (
-        <CricketChatbotWidget currentMatch={effectiveMatch} />
+        <CookieConsentBanner
+          isMobileLayout={isAndroidView}
+          onOpenPrivacyPolicy={navigateLegalPage}
+        />
       )}
 
       {/* Hidden Admin Key Modal (Opened ONLY via Alt+Shift+A on keyboard or 5-tap top-left/LIVE badge on mobile) */}

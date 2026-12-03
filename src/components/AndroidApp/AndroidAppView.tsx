@@ -17,6 +17,8 @@ import { ArticleRenderer } from '../Public/ArticleRenderer';
 import { useContent } from '../../context/ContentContext';
 import { useTheme } from '../../context/ThemeContext';
 import { ThemeToggleButton } from '../Common/ThemeToggleButton';
+import { SiteFooter } from '../Common/SiteFooter';
+import { LegalPageType } from '../Legal/LegalPages';
 import { vibrateDevice } from '../../services/api';
 import { useAutoBallAnimation } from '../../hooks/useAutoBallAnimation';
 import { useCricketAudio } from '../../hooks/useCricketAudio';
@@ -52,6 +54,7 @@ interface AndroidAppViewProps {
   onRefresh: () => void;
   onSecretAdminTrigger?: () => void;
   onSwitchToBroadcast?: () => void;
+  onOpenLegalPage?: (page: LegalPageType) => void;
 }
 
 export type AndroidTab =
@@ -273,7 +276,8 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
   isLoading,
   onRefresh,
   onSecretAdminTrigger,
-  onSwitchToBroadcast
+  onSwitchToBroadcast,
+  onOpenLegalPage
 }) => {
   const { isDark } = useTheme();
   const { news, breakingNews, publishedBlogs } = useContent();
@@ -795,7 +799,7 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
   // Admin-Controlled HOLD SCREEN overrides live score across Mobile viewers unless TV full-screen takeover is active
   if (!tvFullScreenTakeover && holdScreen?.active) {
     return (
-      <div className="relative h-[100dvh] max-h-[100dvh] w-full max-w-md mx-auto overflow-hidden bg-slate-100 dark:bg-[#030712] text-slate-950 dark:text-white flex flex-col justify-between px-3 pt-2.5 pb-16 select-none gap-2">
+      <div className="relative h-[100dvh] max-h-[100dvh] w-full max-w-md mx-auto overflow-y-auto overflow-x-hidden bg-slate-100 dark:bg-[#030712] text-slate-950 dark:text-white flex flex-col justify-between px-3 pt-2.5 pb-16 select-none gap-2">
         <div aria-hidden="true" {...secretGestureProps} className="absolute top-0 left-0 w-16 h-16 z-30" />
         <div className="relative z-20 flex items-center justify-between gap-2 shrink-0">
           {mobileBrandBadge ? (
@@ -852,6 +856,11 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
           />
         </div>
         {renderMobileMonetizationStrip()}
+        <SiteFooter
+          compact
+          siteName={monetization?.siteName || 'Live Cricket HD'}
+          onOpenLegalPage={onOpenLegalPage}
+        />
         <SixProCricketBanner variant="mobile" config={sixProCricket} />
         {renderHubAndScorecardModals()}
       </div>
@@ -947,6 +956,11 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
         </div>
 
         {renderMobileMonetizationStrip()}
+        <SiteFooter
+          compact
+          siteName={monetization?.siteName || 'Live Cricket HD'}
+          onOpenLegalPage={onOpenLegalPage}
+        />
         <SixProCricketBanner variant="mobile" config={sixProCricket} />
         {renderHubAndScorecardModals()}
       </div>
@@ -1445,6 +1459,13 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
 
       {/* 6. LIVE SPONSOR / MOBILE AD BANNER STRIP */}
       {renderMobileMonetizationStrip()}
+
+      {/* 6.5 COMPACT CRAWLABLE FOOTER */}
+      <SiteFooter
+        compact
+        siteName={monetization?.siteName || 'Live Cricket HD'}
+        onOpenLegalPage={onOpenLegalPage}
+      />
 
       {/* 7. SIX PRO 3D CRICKET FIXED BOTTOM DOWNLOAD DOCK */}
       <SixProCricketBanner variant="mobile" config={sixProCricket} />

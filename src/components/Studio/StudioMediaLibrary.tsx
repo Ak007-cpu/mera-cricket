@@ -15,7 +15,7 @@ import {
   uploadTvVideoAsset
 } from '../../services/firebaseContentService';
 import { buildApiUrl } from '../../services/api';
-import { extractYouTubeVideoId, HoldYouTubePlayer } from '../Common/HoldYouTubePlayer';
+import { extractIframeSrcIfHtml, HoldYouTubePlayer, parseYouTubeTarget } from '../Common/HoldYouTubePlayer';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import {
   AlertCircle,
@@ -91,33 +91,34 @@ function validateVideoLibraryUrl(
   if (!trimmed) {
     return { ok: false, error: 'Pehle video file upload karein ya Video / YouTube URL paste karein.' };
   }
-  if (/^(javascript|vbscript|data):/i.test(trimmed)) {
+  const cleanedInput = extractIframeSrcIfHtml(trimmed).trim();
+
+  if (/^(javascript|vbscript|data):/i.test(cleanedInput)) {
     return {
       ok: false,
       error: 'Base64 data URLs aur unsafe scripts allowed nahi hain. Video upload karein ya https:// URL dalein.'
     };
   }
-  if (/\s/.test(trimmed)) {
+  if (/\s/.test(cleanedInput)) {
     return { ok: false, error: 'URL mein spaces allowed nahi hain. Sahih link dalein.' };
   }
 
-  if (/(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(trimmed) || /^[a-zA-Z0-9_-]{11}$/.test(trimmed)) {
-    const videoId = extractYouTubeVideoId(trimmed);
-    if (!videoId) {
+  if (
+    /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(cleanedInput) ||
+    /^[a-zA-Z0-9_-]{11}$/.test(cleanedInput) ||
+    /^(?:PL|UU|FL|RD|OLAK5uy_)[a-zA-Z0-9_-]{10,}$/.test(cleanedInput)
+  ) {
+    const ytTarget = parseYouTubeTarget(cleanedInput);
+    if (!ytTarget) {
       return {
         ok: false,
-        error: 'Galat YouTube link! Sahih format dalein: youtube.com/watch?v=..., youtu.be/... ya /shorts/...'
+        error: 'Galat YouTube link! Sahih format dalein: youtube.com/watch?v=..., youtu.be/..., ya youtube.com/playlist?list=...'
       };
     }
-    const normalized = /^https?:\/\//i.test(trimmed)
-      ? trimmed
-      : /^[a-zA-Z0-9_-]{11}$/.test(trimmed)
-      ? `https://www.youtube.com/watch?v=${videoId}`
-      : `https://${trimmed}`;
     return {
       ok: true,
       mediaType: 'youtube',
-      url: normalized.slice(0, 2000)
+      url: ytTarget.canonicalUrl.slice(0, 2000)
     };
   }
 

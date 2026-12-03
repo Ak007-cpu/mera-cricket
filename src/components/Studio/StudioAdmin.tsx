@@ -116,7 +116,7 @@ import { ApkUrlDiagnosticTool } from './ApkUrlDiagnosticTool';
 import { StudioNetworkMonitor } from './StudioNetworkMonitor';
 import { StudioUploadHistory } from './StudioUploadHistory';
 import { BatchQueueSummary, StudioBatchMediaUploader } from './StudioBatchMediaUploader';
-import { extractYouTubeVideoId, isYouTubeChannelLiveUrl } from '../Common/HoldYouTubePlayer';
+import { isYouTubeChannelLiveUrl, parseYouTubeTarget } from '../Common/HoldYouTubePlayer';
 import { MatchElapsedTimer, computeElapsedMs } from '../Broadcast/MatchElapsedTimer';
 
 interface StudioAdminProps {
@@ -1254,22 +1254,24 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
       setStatusMessage({ text: 'Maximum 20 videos playlist mein add ki ja sakti hain.', type: 'error' });
       return;
     }
-    const videoId = extractYouTubeVideoId(trimmed);
-    if (!videoId) {
+    const ytTarget = parseYouTubeTarget(trimmed);
+    if (!ytTarget) {
       setStatusMessage({
         text: isYouTubeChannelLiveUrl(trimmed)
-          ? 'Channel /live link embed nahi hota. Video ke Share button se https://youtu.be/... ya https://youtube.com/live/VIDEO_ID copy karein.'
-          : 'Galat YouTube link! Sahih link dalein (https://youtube.com/watch?v=... ya https://youtu.be/...).',
+          ? 'Channel /live link embed nahi hota. Video ya Playlist ke Share button se https://youtu.be/... ya https://youtube.com/playlist?list=... copy karein.'
+          : 'Galat YouTube link! Sahih link dalein (youtube.com/watch?v=..., youtu.be/..., ya youtube.com/playlist?list=...).',
         type: 'error'
       });
       return;
     }
-    const cleanUrl = `https://www.youtube.com/watch?v=${videoId}`;
+    const cleanUrl = ytTarget.canonicalUrl;
     const nextUrls = [...holdScreen.videoUrls, cleanUrl];
     setHoldVideoUrlInput('');
     await updateHoldScreenField(
       { videoUrls: nextUrls },
-      'YouTube video Hold Screen playlist mein add ho gayi!'
+      ytTarget.kind === 'playlist'
+        ? 'YouTube playlist Hold Screen mein add ho gayi!'
+        : 'YouTube video Hold Screen playlist mein add ho gayi!'
     );
   };
 

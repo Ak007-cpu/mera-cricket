@@ -23,6 +23,7 @@ import {
   fetchAiNewsStudioState,
   getAiNewsBulletinAudioUrl
 } from '../../services/api';
+import { SiteFooter } from '../Common/SiteFooter';
 import studioBackdropImg from '../../assets/images/studio_newsroom_bg_1795595995886.jpg';
 import anchorMaleImg from '../../assets/images/anchor_male_pk_1795595980240.jpg';
 import anchorFemaleImg from '../../assets/images/anchor_female_pk_1795595980224.jpg';
@@ -1166,9 +1167,14 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
 
   if (fullScreen) {
     return (
-      <div className="min-h-screen w-full bg-[#02050e] flex items-center justify-center p-2 sm:p-4">
-        <div className="w-full max-w-[1440px] aspect-video rounded-2xl overflow-hidden border border-emerald-400/35 shadow-[0_24px_80px_rgba(0,0,0,0.85)]">
-          {stageContent}
+      <div className="min-h-screen w-full bg-[#02050e] flex flex-col items-center justify-between gap-4 p-2 sm:p-4">
+        <div className="w-full max-w-[1440px] flex-1 flex items-center justify-center">
+          <div className="w-full aspect-video rounded-2xl overflow-hidden border border-emerald-400/35 shadow-[0_24px_80px_rgba(0,0,0,0.85)]">
+            {stageContent}
+          </div>
+        </div>
+        <div className="w-full max-w-[1440px]">
+          <SiteFooter siteName={config.companyName} subtitle="AI News Studio" maxWidthClass="max-w-[1440px]" />
         </div>
       </div>
     );

@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { BlogPost } from '../../types/cricket';
 import { useContent } from '../../context/ContentContext';
 import { ThemeToggleButton } from '../Common/ThemeToggleButton';
+import { SiteFooter } from '../Common/SiteFooter';
+import { applyPageSeoMeta } from '../../utils/seo';
 import { ArticleRenderer } from './ArticleRenderer';
 import { ArrowLeft, ArrowRight, BookOpen, Calendar, Newspaper } from 'lucide-react';
 
@@ -147,28 +149,14 @@ export const BlogListPage: React.FC<BlogListPageProps> = ({
         )}
       </main>
 
-      <footer className="border-t border-slate-300 dark:border-slate-800 bg-white/70 dark:bg-slate-950/70 py-4 px-4 sm:px-6 text-xs text-slate-600 dark:text-slate-400">
-        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>{siteName} Editorial Blog</span>
-          <nav className="flex items-center flex-wrap gap-4 font-medium">
-            {(['about', 'privacy', 'terms', 'contact'] as LegalPageType[]).map((p) => (
-              <a
-                key={p}
-                href={`?page=${p}`}
-                onClick={(e) => {
-                  if (onOpenLegalPage) {
-                    e.preventDefault();
-                    onOpenLegalPage(p);
-                  }
-                }}
-                className="hover:text-slate-950 dark:hover:text-white capitalize transition-colors"
-              >
-                {p === 'about' ? 'About Us' : p === 'privacy' ? 'Privacy Policy' : p}
-              </a>
-            ))}
-          </nav>
-        </div>
-      </footer>
+      <div className="bg-white/70 dark:bg-slate-950/70 border-t border-slate-300 dark:border-slate-800 py-3 px-4 sm:px-6">
+        <SiteFooter
+          siteName={siteName}
+          subtitle="Editorial Blog"
+          maxWidthClass="max-w-5xl"
+          onOpenLegalPage={onOpenLegalPage}
+        />
+      </div>
     </div>
   );
 };
@@ -193,6 +181,23 @@ export const BlogArticlePage: React.FC<BlogArticlePageProps> = ({
   const post: BlogPost | undefined = publishedBlogs.find(
     (p) => p.slug === articleSlugOrId || p.id === articleSlugOrId
   );
+
+  useEffect(() => {
+    if (post) {
+      const desc =
+        post.excerpt?.trim() ||
+        post.content.replace(/[#*!\[\]()]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 155);
+      applyPageSeoMeta({
+        title: `${post.title} – ${siteName}`,
+        description: desc || `Read ${post.title} on ${siteName}.`
+      });
+    } else {
+      applyPageSeoMeta({
+        title: `Cricket Article – ${siteName}`,
+        description: `Read cricket match previews, tactical guides, and analysis articles on ${siteName}.`
+      });
+    }
+  }, [post, siteName]);
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-[#030712] text-slate-950 dark:text-slate-100 flex flex-col">
@@ -274,28 +279,14 @@ export const BlogArticlePage: React.FC<BlogArticlePageProps> = ({
         )}
       </main>
 
-      <footer className="border-t border-slate-300 dark:border-slate-800 bg-white/70 dark:bg-slate-950/70 py-4 px-4 sm:px-6 text-xs text-slate-600 dark:text-slate-400">
-        <div className="max-w-3xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>{siteName} Cricket Analysis</span>
-          <nav className="flex items-center flex-wrap gap-4 font-medium">
-            {(['about', 'privacy', 'terms', 'contact'] as LegalPageType[]).map((p) => (
-              <a
-                key={p}
-                href={`?page=${p}`}
-                onClick={(e) => {
-                  if (onOpenLegalPage) {
-                    e.preventDefault();
-                    onOpenLegalPage(p);
-                  }
-                }}
-                className="hover:text-slate-950 dark:hover:text-white capitalize transition-colors"
-              >
-                {p === 'about' ? 'About Us' : p === 'privacy' ? 'Privacy Policy' : p}
-              </a>
-            ))}
-          </nav>
-        </div>
-      </footer>
+      <div className="bg-white/70 dark:bg-slate-950/70 border-t border-slate-300 dark:border-slate-800 py-3 px-4 sm:px-6">
+        <SiteFooter
+          siteName={siteName}
+          subtitle="Cricket Analysis"
+          maxWidthClass="max-w-3xl"
+          onOpenLegalPage={onOpenLegalPage}
+        />
+      </div>
     </div>
   );
 };

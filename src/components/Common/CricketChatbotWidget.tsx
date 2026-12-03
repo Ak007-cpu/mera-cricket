@@ -7,7 +7,7 @@ import {
   MatchState
 } from '../../types/cricket';
 import { askCricketChatbot, fetchChatbotStatus } from '../../services/api';
-import { Bot, Loader2, MessageSquare, RotateCcw, Send, X } from 'lucide-react';
+import { Loader2, RotateCcw, Send, X } from 'lucide-react';
 
 interface CricketChatbotWidgetProps {
   currentMatch?: MatchState | null;
@@ -60,6 +60,184 @@ const WELCOME_MESSAGES: Record<ChatbotLanguage, string> = {
   ur: 'لائیو CREX اسکور، موجودہ بلے بازوں، بولرز، ٹارگٹ یا کمنٹری کے بارے میں اردو میں کچھ بھی پوچھیں۔',
   hi: 'लाइव CREX स्कोरबोर्ड, मौजूदा बल्लेबाजों, गेंदबाजों, लक्ष्य या कमेंट्री के बारे में हिन्दी में कुछ भी पूछें।'
 };
+
+const RobotFullMascotSvg: React.FC<{ className?: string }> = ({
+  className = 'w-[74px] h-[90px] sm:w-[86px] sm:h-[106px]'
+}) => (
+  <svg
+    viewBox="0 0 120 148"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+    className={className}
+  >
+    <defs>
+      <linearGradient id="cbBodyWhite" x1="24" y1="16" x2="96" y2="132" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#FFFFFF" />
+        <stop offset="55%" stopColor="#E2E8F0" />
+        <stop offset="100%" stopColor="#94A3B8" />
+      </linearGradient>
+      <linearGradient id="cbBodyBelly" x1="28" y1="64" x2="94" y2="122" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#FFFFFF" />
+        <stop offset="60%" stopColor="#E2E8F0" />
+        <stop offset="100%" stopColor="#94A3B8" />
+      </linearGradient>
+      <linearGradient id="cbRobotVisor" x1="30" y1="24" x2="90" y2="112" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#0F172A" />
+        <stop offset="100%" stopColor="#020617" />
+      </linearGradient>
+      <linearGradient id="cbRobotBlue" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#38BDF8" />
+        <stop offset="100%" stopColor="#0284C7" />
+      </linearGradient>
+      <radialGradient id="cbAntennaGlow" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stopColor="#A5F3FC" />
+        <stop offset="100%" stopColor="#06B6D4" />
+      </radialGradient>
+    </defs>
+
+    {/* Ground shadow */}
+    <ellipse cx="60" cy="141" rx="30" ry="5" fill="#020617" opacity="0.32" />
+
+    {/* Antenna */}
+    <rect x="57.5" y="9" width="5" height="10" rx="2.5" fill="#94A3B8" />
+    <circle cx="60" cy="7.5" r="5" fill="url(#cbAntennaGlow)" stroke="#FFFFFF" strokeWidth="1.6" />
+
+    {/* Waving Left Arm */}
+    <path
+      d="M27 72C16 66 12 58 14 48"
+      stroke="url(#cbBodyWhite)"
+      strokeWidth="12"
+      strokeLinecap="round"
+    />
+    <circle cx="14" cy="46" r="7" fill="url(#cbRobotBlue)" stroke="#E0F2FE" strokeWidth="1.6" />
+
+    {/* Friendly Right Arm */}
+    <path
+      d="M93 72C103 78 106 88 103 98"
+      stroke="url(#cbBodyWhite)"
+      strokeWidth="12"
+      strokeLinecap="round"
+    />
+    <circle cx="102" cy="99" r="7" fill="url(#cbRobotBlue)" stroke="#E0F2FE" strokeWidth="1.6" />
+
+    {/* Chubby Legs */}
+    <rect x="37" y="114" width="16" height="17" rx="8" fill="#64748B" stroke="#CBD5E1" strokeWidth="1.2" />
+    <rect x="67" y="114" width="16" height="17" rx="8" fill="#64748B" stroke="#CBD5E1" strokeWidth="1.2" />
+
+    {/* Rounded Boots */}
+    <rect x="31" y="125" width="25" height="13" rx="6.5" fill="url(#cbRobotBlue)" stroke="#E0F2FE" strokeWidth="1.5" />
+    <rect x="64" y="125" width="25" height="13" rx="6.5" fill="url(#cbRobotBlue)" stroke="#E0F2FE" strokeWidth="1.5" />
+
+    {/* Chubby Rounded Torso / Belly */}
+    <rect
+      x="22"
+      y="61"
+      width="76"
+      height="60"
+      rx="29"
+      fill="url(#cbBodyBelly)"
+      stroke="#FFFFFF"
+      strokeWidth="2.2"
+    />
+
+    {/* Chat Room Screen inside the Robot's Belly */}
+    <rect
+      x="33"
+      y="69"
+      width="54"
+      height="43"
+      rx="13"
+      fill="url(#cbRobotVisor)"
+      stroke="#38BDF8"
+      strokeWidth="2.2"
+    />
+    {/* Belly chat header & online dot */}
+    <line x1="40" y1="75.5" x2="65" y2="75.5" stroke="#38BDF8" strokeWidth="2" strokeLinecap="round" opacity="0.6" />
+    <circle cx="77" cy="75.5" r="2.5" fill="#34D399" />
+
+    {/* Incoming AI chat bubble inside belly */}
+    <rect x="38" y="80" width="30" height="12" rx="6" fill="#1E293B" stroke="#38BDF8" strokeWidth="1.3" />
+    <circle cx="47" cy="86" r="1.8" fill="#67E8F9" />
+    <circle cx="53" cy="86" r="1.8" fill="#67E8F9" />
+    <circle cx="59" cy="86" r="1.8" fill="#67E8F9" />
+
+    {/* Outgoing reply bubble inside belly */}
+    <rect x="51" y="95" width="31" height="11" rx="5.5" fill="url(#cbRobotBlue)" />
+    <line x1="57" y1="100.5" x2="76" y2="100.5" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
+
+    {/* Neck Collar */}
+    <rect x="44" y="57" width="32" height="7" rx="3.5" fill="#475569" stroke="#CBD5E1" strokeWidth="1.2" />
+
+    {/* Audio Ear Pods */}
+    <rect x="19" y="29" width="9" height="19" rx="4.5" fill="url(#cbRobotBlue)" stroke="#E0F2FE" strokeWidth="1.4" />
+    <rect x="92" y="29" width="9" height="19" rx="4.5" fill="url(#cbRobotBlue)" stroke="#E0F2FE" strokeWidth="1.4" />
+
+    {/* Big Cute Robot Head */}
+    <rect
+      x="25"
+      y="16"
+      width="70"
+      height="44"
+      rx="20"
+      fill="url(#cbBodyWhite)"
+      stroke="#FFFFFF"
+      strokeWidth="2.2"
+    />
+    {/* Glossy forehead highlight */}
+    <path d="M38 21.5H82" stroke="#FFFFFF" strokeWidth="2.5" strokeLinecap="round" opacity="0.85" />
+
+    {/* Face Visor */}
+    <rect
+      x="32"
+      y="23.5"
+      width="56"
+      height="29.5"
+      rx="13"
+      fill="url(#cbRobotVisor)"
+      stroke="#38BDF8"
+      strokeWidth="1.8"
+    />
+
+    {/* Expressive Glowing Cyan Eyes */}
+    <ellipse cx="47" cy="36" rx="4.5" ry="5.5" fill="#38BDF8" />
+    <ellipse cx="73" cy="36" rx="4.5" ry="5.5" fill="#38BDF8" />
+    <circle cx="45.5" cy="34" r="1.7" fill="#FFFFFF" />
+    <circle cx="71.5" cy="34" r="1.7" fill="#FFFFFF" />
+
+    {/* Happy Digital Smile */}
+    <path d="M52 44.5C55.5 48.2 64.5 48.2 68 44.5" stroke="#67E8F9" strokeWidth="2.3" strokeLinecap="round" />
+  </svg>
+);
+
+const RobotHdIcon: React.FC<{ className?: string }> = ({ className = 'w-7 h-7' }) => (
+  <svg
+    viewBox="0 0 64 64"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+    className={className}
+  >
+    <defs>
+      <linearGradient id="cbRobotHeadSmall" x1="14" y1="14" x2="50" y2="56" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#FFFFFF" />
+        <stop offset="55%" stopColor="#E2E8F0" />
+        <stop offset="100%" stopColor="#94A3B8" />
+      </linearGradient>
+    </defs>
+    <rect x="30" y="9" width="4" height="8" rx="2" fill="#CBD5E1" />
+    <circle cx="32" cy="7.5" r="4.5" fill="#38BDF8" stroke="#FFFFFF" strokeWidth="1.4" />
+    <rect x="7" y="27" width="7" height="16" rx="3.5" fill="#0284C7" stroke="#BAE6FD" strokeWidth="1.2" />
+    <rect x="50" y="27" width="7" height="16" rx="3.5" fill="#0284C7" stroke="#BAE6FD" strokeWidth="1.2" />
+    <rect x="12" y="16" width="40" height="36" rx="13" fill="url(#cbRobotHeadSmall)" stroke="#FFFFFF" strokeWidth="1.8" />
+    <rect x="17" y="24" width="30" height="20" rx="8" fill="#020617" stroke="#38BDF8" strokeWidth="1.5" />
+    <ellipse cx="25.5" cy="33" rx="3.3" ry="4" fill="#38BDF8" />
+    <ellipse cx="38.5" cy="33" rx="3.3" ry="4" fill="#38BDF8" />
+    <circle cx="24.5" cy="31.7" r="1.2" fill="#FFFFFF" />
+    <circle cx="37.5" cy="31.7" r="1.2" fill="#FFFFFF" />
+    <path d="M27.5 39.5C29.5 41.3 34.5 41.3 36.5 39.5" stroke="#67E8F9" strokeWidth="2.1" strokeLinecap="round" />
+  </svg>
+);
 
 export const CricketChatbotWidget: React.FC<CricketChatbotWidgetProps> = ({ currentMatch }) => {
   const [isOpen, setIsOpen] = useState(false);
@@ -182,17 +360,23 @@ export const CricketChatbotWidget: React.FC<CricketChatbotWidgetProps> = ({ curr
 
   return (
     <>
-      {/* Floating Chat Launcher Button */}
+      {/* Floating Full-Body Robot Mascot Launcher */}
       {!isOpen && (
         <button
           type="button"
           onClick={() => setIsOpen(true)}
-          aria-label="Open Cricket AI Match Assistant"
-          className="fixed bottom-16 left-3 sm:bottom-20 sm:left-5 z-40 inline-flex items-center gap-2 px-3.5 py-2.5 min-h-[44px] rounded-2xl bg-sky-600 hover:bg-sky-500 text-white shadow-lg border border-sky-400/50 transition-transform duration-150 hover:scale-[1.02] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          aria-label="Open Cricket AI Match Assistant - Chat Me"
+          className="group fixed bottom-12 left-2 sm:bottom-14 sm:left-4 z-40 inline-flex items-center gap-1.5 bg-transparent p-0 transition-transform duration-150 hover:scale-[1.04] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded-2xl"
         >
-          <MessageSquare className="w-4 h-4 shrink-0" />
-          <span className="text-xs font-black tracking-wide whitespace-nowrap shrink-0">
-            Match AI Chat
+          <span className="relative shrink-0 drop-shadow-[0_10px_22px_rgba(2,132,199,0.5)]">
+            <RobotFullMascotSvg className="w-[74px] h-[92px] sm:w-[88px] sm:h-[108px]" />
+          </span>
+
+          <span className="relative -ml-2 mb-6 inline-flex items-center gap-2 px-3.5 py-2 sm:px-4 sm:py-2.5 rounded-2xl rounded-bl-xs bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-600 group-hover:from-sky-500 group-hover:via-blue-500 group-hover:to-indigo-500 text-white border-2 border-white/85 dark:border-sky-300/80 shadow-[0_10px_26px_rgba(2,132,199,0.55)]">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse shrink-0" />
+            <span className="text-sm sm:text-[15px] font-black tracking-wide whitespace-nowrap shrink-0">
+              Chat Me
+            </span>
           </span>
         </button>
       )}
@@ -207,8 +391,8 @@ export const CricketChatbotWidget: React.FC<CricketChatbotWidgetProps> = ({ curr
           {/* Header */}
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-8 h-8 rounded-xl bg-sky-100 dark:bg-sky-500/15 border border-sky-300 dark:border-sky-400/40 flex items-center justify-center shrink-0">
-                <Bot className="w-4 h-4 text-sky-700 dark:text-sky-300" />
+              <span className="w-9 h-9 rounded-xl bg-sky-950/80 dark:bg-sky-500/15 border border-sky-400/50 flex items-center justify-center shrink-0">
+                <RobotHdIcon className="w-7 h-7" />
               </span>
               <div className="min-w-0">
                 <h2 className="text-xs sm:text-sm font-black text-slate-950 dark:text-white truncate">

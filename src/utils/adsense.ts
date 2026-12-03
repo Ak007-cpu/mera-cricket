@@ -114,7 +114,7 @@ export function buildAdsTxtContent(publisherId: string, customLines?: string): s
     lines.push(...extra);
   }
   if (lines.length === 0) {
-    return '# Google AdSense ads.txt - Configure your ca-pub Publisher ID in Studio Admin -> AdSense & Ads.\n';
+    return '';
   }
   return `${lines.join('\n')}\n`;
 }

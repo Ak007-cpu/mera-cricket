@@ -1,7 +1,8 @@
 import { VideoSourceCategory, VideoSourceType } from '../types/cricket';
 import {
-  extractYouTubeVideoId,
-  isYouTubeChannelLiveUrl
+  extractIframeSrcIfHtml,
+  isYouTubeChannelLiveUrl,
+  parseYouTubeTarget
 } from '../components/Common/HoldYouTubePlayer';
 
 export const VIDEO_SOURCE_CATEGORIES: VideoSourceCategory[] = [
@@ -13,18 +14,24 @@ export const VIDEO_SOURCE_CATEGORIES: VideoSourceCategory[] = [
 ];
 
 export function normalizeUrlForComparison(rawUrl: string): string {
-  const trimmed = (rawUrl || '').trim();
+  const trimmed = extractIframeSrcIfHtml(rawUrl).trim();
   if (!trimmed) return '';
-  const ytId = extractYouTubeVideoId(trimmed);
-  if (ytId) return `yt:${ytId}`;
+  const yt = parseYouTubeTarget(trimmed);
+  if (yt) {
+    if (yt.kind === 'playlist' && yt.playlistId) {
+      return yt.videoId ? `yt:${yt.videoId}:list:${yt.playlistId}` : `ytlist:${yt.playlistId}`;
+    }
+    if (yt.videoId) return `yt:${yt.videoId}`;
+  }
   return trimmed.replace(/\/+$/, '').toLowerCase();
 }
 
 export function inferDefaultSourceType(rawUrl: string): VideoSourceType {
-  const trimmed = (rawUrl || '').trim();
+  const trimmed = extractIframeSrcIfHtml(rawUrl).trim();
   if (
     /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(trimmed) ||
-    /^[a-zA-Z0-9_-]{11}$/.test(trimmed)
+    /^[a-zA-Z0-9_-]{11}$/.test(trimmed) ||
+    /^(?:PL|UU|FL|RD|OLAK5uy_)[a-zA-Z0-9_-]{10,}$/.test(trimmed)
   ) {
     return 'youtube';
   }
@@ -41,11 +48,11 @@ export function validateVideoSourceInput(
 ):
   | { ok: true; sourceType: VideoSourceType; url: string }
   | { ok: false; error: string } {
-  const trimmed = (rawUrl || '').trim();
+  const trimmed = extractIframeSrcIfHtml(rawUrl).trim();
   if (!trimmed) {
     return {
       ok: false,
-      error: 'Stream ya Video URL khali hai — YouTube link, local video path, ya stream URL dalein.'
+      error: 'Stream ya Video URL khali hai — YouTube video/playlist link, local video path, ya stream URL dalein.'
     };
   }
 
@@ -58,28 +65,29 @@ export function validateVideoSourceInput(
 
   const looksLikeYouTube =
     /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(trimmed) ||
-    /^[a-zA-Z0-9_-]{11}$/.test(trimmed);
+    /^[a-zA-Z0-9_-]{11}$/.test(trimmed) ||
+    /^(?:PL|UU|FL|RD|OLAK5uy_)[a-zA-Z0-9_-]{10,}$/.test(trimmed);
 
   if (requestedType === 'youtube' || looksLikeYouTube) {
-    const videoId = extractYouTubeVideoId(trimmed);
-    if (!videoId) {
+    const target = parseYouTubeTarget(trimmed);
+    if (!target) {
       if (isYouTubeChannelLiveUrl(trimmed)) {
         return {
           ok: false,
           error:
-            'YouTube channel /live URL embed nahi hota. Share button se https://youtu.be/... ya https://youtube.com/live/VIDEO_ID copy karke dalein.'
+            'YouTube channel /live URL embed nahi hota. Video ya Playlist ke Share button se link (youtu.be/... ya youtube.com/playlist?list=...) copy karke dalein.'
         };
       }
       return {
         ok: false,
         error:
-          'Galat YouTube link! Sahih format: https://youtube.com/watch?v=... , https://youtu.be/... ya https://youtube.com/live/...'
+          'Galat YouTube link! Sahih format: youtube.com/watch?v=..., youtu.be/..., youtube.com/playlist?list=..., ya <iframe embed> code.'
       };
     }
     return {
       ok: true,
       sourceType: 'youtube',
-      url: `https://www.youtube.com/watch?v=${videoId}`
+      url: target.canonicalUrl
     };
   }
 
@@ -197,8 +205,11 @@ export function inferDefaultFeedName(
 ): string {
   const trimmed = (rawUrl || '').trim();
   if (sourceType === 'youtube') {
-    const ytId = extractYouTubeVideoId(trimmed);
-    return ytId ? `YouTube Feed (${ytId})` : `YouTube Feed #${indexHint}`;
+    const yt = parseYouTubeTarget(trimmed);
+    if (yt?.kind === 'playlist' && yt.playlistId) {
+      return `YouTube Playlist (${yt.playlistId.slice(0, 12)})`;
+    }
+    return yt?.videoId ? `YouTube Feed (${yt.videoId})` : `YouTube Feed #${indexHint}`;
   }
   if (trimmed.startsWith('/')) {
     const seg = trimmed.split(/[?#]/)[0].split('/').filter(Boolean).pop() || '';

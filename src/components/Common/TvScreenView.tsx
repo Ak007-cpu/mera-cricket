@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { TvPlaylistItem, TvScreenConfig, NextMatchNoticeConfig } from '../../types/cricket';
 import { buildApiUrl } from '../../services/api';
 import { NoMatchAnimation } from './NoMatchAnimation';
-import { HoldYouTubePlayer, extractYouTubeVideoId } from './HoldYouTubePlayer';
+import { HoldYouTubePlayer, parseYouTubeTarget } from './HoldYouTubePlayer';
 import { LiveSportsNewsChannel } from './LiveSportsNewsChannel';
 import { Volume2, VolumeX, ExternalLink, Play, RotateCcw, AlertTriangle } from 'lucide-react';
 
@@ -59,13 +59,18 @@ function resolveSafeEmbedUrl(rawUrl?: string): string {
     console.warn('[TvScreenView] Blocked unsafe embed URL scheme:', { rawUrl: trimmed });
     return '';
   }
-  if (/(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(trimmed)) {
-    const ytId = extractYouTubeVideoId(trimmed);
-    if (!ytId) {
+  if (/(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(trimmed) || /<iframe\b/i.test(trimmed)) {
+    const ytTarget = parseYouTubeTarget(trimmed);
+    if (!ytTarget) {
       console.warn('[TvScreenView] Malformed YouTube embed URL:', { rawUrl: trimmed });
       return '';
     }
-    return `https://www.youtube.com/embed/${ytId}`;
+    if (ytTarget.kind === 'playlist' && ytTarget.playlistId) {
+      return ytTarget.videoId
+        ? `https://www.youtube.com/embed/${ytTarget.videoId}?list=${encodeURIComponent(ytTarget.playlistId)}`
+        : `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(ytTarget.playlistId)}`;
+    }
+    return `https://www.youtube.com/embed/${ytTarget.videoId}`;
   }
   if (trimmed.startsWith('/')) return trimmed;
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
@@ -417,8 +422,8 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
       setIsVideoMuted(!hasUserUnmutedRef.current);
     }
 
-    // Validate YouTube item immediately
-    if (effectiveMediaType === 'youtube' && !extractYouTubeVideoId(currentItem.url)) {
+    // Validate YouTube video or playlist item immediately
+    if (effectiveMediaType === 'youtube' && !parseYouTubeTarget(currentItem.url)) {
       handleCurrentItemError();
       return;
     }
@@ -736,19 +741,24 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
                     </>
                   )}
 
-                  {effectiveMediaType === 'youtube' && (
-                    <div className="pointer-events-auto w-full h-full">
-                      <HoldYouTubePlayer
-                        videoUrls={[currentItem.url]}
-                        loop={false}
-                        autoAdvanceOnEnd={false}
-                        onVideoEnded={() => advanceToNext(false)}
-                        onFallback={handleCurrentItemError}
-                        fillContainer
-                        compact={isMobile}
-                      />
-                    </div>
-                  )}
+                  {effectiveMediaType === 'youtube' && (() => {
+                    const isSingleContinuousYt =
+                      (playlist.length === 1 && loopEnabled && !batBallBetweenAds) ||
+                      (!loopEnabled && Boolean((tvScreen?.playNowItemId || '').trim()));
+                    return (
+                      <div className="pointer-events-auto w-full h-full">
+                        <HoldYouTubePlayer
+                          videoUrls={[currentItem.url]}
+                          loop={isSingleContinuousYt}
+                          autoAdvanceOnEnd={false}
+                          onVideoEnded={isSingleContinuousYt ? undefined : () => advanceToNext(false)}
+                          onFallback={handleCurrentItemError}
+                          fillContainer
+                          compact={isMobile}
+                        />
+                      </div>
+                    );
+                  })()}
 
                   {effectiveMediaType === 'embed' && (() => {
                     const safeEmbedUrl = resolveSafeEmbedUrl(currentItem.url);

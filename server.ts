@@ -307,6 +307,7 @@ app.get('/sitemap.xml', (req: Request, res: Response) => {
     { loc: `${origin}/?page=about`, priority: '0.6', changefreq: 'monthly' },
     { loc: `${origin}/?page=privacy`, priority: '0.5', changefreq: 'monthly' },
     { loc: `${origin}/?page=terms`, priority: '0.5', changefreq: 'monthly' },
+    { loc: `${origin}/?page=disclaimer`, priority: '0.5', changefreq: 'monthly' },
     { loc: `${origin}/?page=contact`, priority: '0.5', changefreq: 'monthly' }
   ];
 
