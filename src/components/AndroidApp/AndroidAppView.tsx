@@ -5,6 +5,7 @@ import { TeamFlag } from '../TeamFlag';
 import { MobilePitchAnimation } from './MobilePitchAnimation';
 import { HoldScreenView } from '../Common/HoldScreenView';
 import { TvScreenView } from '../Common/TvScreenView';
+import { AiNewsStudioTV } from '../Broadcast/AiNewsStudioTV';
 import { LiveFanPollCard } from '../Common/LiveFanPollCard';
 import { AdSlot } from '../Broadcast/AdSlot';
 import { SponsorBanner } from '../Broadcast/SponsorBanner';
@@ -912,14 +913,37 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
 
         {renderAnnouncementOrTicker()}
 
-        <div className="relative z-10 w-full flex-1 flex items-center min-h-0">
-          <TvScreenView
-            tvScreen={tvScreen}
-            nextMatch={monetization?.broadcastSettings?.nextMatch}
-            variant="mobile"
-            hasLiveMatch={Boolean(match && match.gameState !== 'scheduled')}
-            onVideoPlaybackError={checkMobileVideoStatus}
-          />
+        <div
+          className={`relative z-10 w-full flex-1 flex ${
+            tvFullScreenTakeover ? 'items-center min-h-0' : 'flex-col justify-center gap-2 min-h-fit'
+          }`}
+        >
+          {tvFullScreenTakeover ? (
+            <TvScreenView
+              tvScreen={tvScreen}
+              nextMatch={monetization?.broadcastSettings?.nextMatch}
+              variant="mobile"
+              hasLiveMatch={Boolean(match && match.gameState !== 'scheduled')}
+              onVideoPlaybackError={checkMobileVideoStatus}
+            />
+          ) : (
+            <>
+              <TvScreenView
+                tvScreen={tvScreen}
+                nextMatch={monetization?.broadcastSettings?.nextMatch}
+                variant="mobile"
+                embedded
+                compactDual
+                hasLiveMatch={Boolean(match && match.gameState !== 'scheduled')}
+                onVideoPlaybackError={checkMobileVideoStatus}
+              />
+              <AiNewsStudioTV
+                compact
+                mobileCompact
+                nextMatch={monetization?.broadcastSettings?.nextMatch}
+              />
+            </>
+          )}
         </div>
 
         {renderMobileMonetizationStrip()}
@@ -1247,6 +1271,7 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
             nextMatch={monetization?.broadcastSettings?.nextMatch}
             variant="mobile"
             embedded
+            compactDual
             hasLiveMatch={match.gameState !== 'scheduled'}
             onAdPlaybackChange={setIsTvAdPlaying}
             onVideoPlaybackError={checkMobileVideoStatus}
@@ -1337,6 +1362,15 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
             </span>
           </div>
         </div>
+      </section>
+
+      {/* 4.5 AI NEWS STUDIO SCREEN (BELOW PLAYER DETAILS) */}
+      <section aria-label="AI Studio News Room" className="relative z-10 w-full shrink-0">
+        <AiNewsStudioTV
+          compact
+          mobileCompact
+          nextMatch={monetization?.broadcastSettings?.nextMatch}
+        />
       </section>
 
       {/* 5. THIS OVER: Colored Ball Chips */}

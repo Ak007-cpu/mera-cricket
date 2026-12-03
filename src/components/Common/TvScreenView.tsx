@@ -11,6 +11,7 @@ interface TvScreenViewProps {
   nextMatch?: NextMatchNoticeConfig | null;
   variant: 'broadcast' | 'mobile' | 'obs';
   embedded?: boolean;
+  compactDual?: boolean;
   hasLiveMatch?: boolean;
   onAdPlaybackChange?: (isAdPlaying: boolean) => void;
   onVideoPlaybackError?: (
@@ -104,6 +105,7 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
   nextMatch,
   variant,
   embedded = false,
+  compactDual = false,
   hasLiveMatch = false,
   onAdPlaybackChange,
   onVideoPlaybackError
@@ -582,7 +584,9 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
       {/* TV Screen Outer Bezel with Subtle Studio Glow */}
       <div
         className={`relative w-full ${
-          embedded ? 'flex flex-col rounded-2xl p-[5px]' : 'rounded-2xl sm:rounded-3xl p-[5px] sm:p-[8px]'
+          embedded
+            ? 'flex flex-col flex-1 rounded-2xl p-[5px]'
+            : 'rounded-2xl sm:rounded-3xl p-[5px] sm:p-[8px]'
         } bg-gradient-to-b from-[#161e2e] via-[#070b14] to-[#03050a] border border-white/15 shadow-[0_0_52px_rgba(56,189,248,0.18),0_22px_54px_rgba(0,0,0,0.88)]`}
       >
         {/* Inner Display Panel */}
@@ -590,16 +594,28 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
           className={`relative w-full overflow-hidden rounded-xl sm:rounded-2xl bg-[#040916] border border-white/10 ${
             embedded
               ? isMobile
-                ? 'w-full aspect-video min-h-[185px] flex items-center justify-center'
+                ? compactDual
+                  ? 'w-full aspect-video min-h-[155px] max-h-[190px] flex items-center justify-center'
+                  : 'w-full aspect-video min-h-[185px] flex items-center justify-center'
+                : compactDual
+                ? 'w-full aspect-video min-h-[210px] sm:min-h-[250px] lg:min-h-[280px] flex-1 flex items-center justify-center'
                 : 'w-full aspect-video min-h-[280px] sm:min-h-[400px] lg:min-h-[500px] xl:min-h-[570px] flex items-center justify-center'
               : showingAd
               ? isMobile
-                ? 'aspect-video min-h-[220px]'
+                ? compactDual
+                  ? 'aspect-video min-h-[160px] max-h-[195px]'
+                  : 'aspect-video min-h-[220px]'
                 : isObs
                 ? 'aspect-video max-h-[340px]'
+                : compactDual
+                ? 'aspect-video min-h-[210px] sm:min-h-[260px]'
                 : 'aspect-video min-h-[320px] sm:min-h-[460px] lg:min-h-[620px]'
               : isMobile
-              ? 'min-h-[220px] aspect-video flex items-center justify-center'
+              ? compactDual
+                ? 'min-h-[160px] max-h-[195px] aspect-video flex items-center justify-center'
+                : 'min-h-[220px] aspect-video flex items-center justify-center'
+              : compactDual
+              ? 'min-h-[210px] sm:min-h-[260px] aspect-video flex items-center justify-center'
               : 'min-h-[320px] sm:min-h-[460px] lg:min-h-[580px] aspect-video flex items-center justify-center'
           }`}
         >

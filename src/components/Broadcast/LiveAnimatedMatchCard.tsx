@@ -10,6 +10,7 @@ interface LiveAnimatedMatchCardProps {
   bowlingColor: string;
   compact?: boolean;
   topTv?: boolean;
+  compactDual?: boolean;
   isVoiceSpeaking?: boolean;
 }
 
@@ -39,6 +40,7 @@ export const LiveAnimatedMatchCard: React.FC<LiveAnimatedMatchCardProps> = ({
   bowlingColor,
   compact = false,
   topTv = false,
+  compactDual = false,
   isVoiceSpeaking = false
 }) => {
   const { battingTeam, striker, nonStriker, currentBowler, recentBalls } = match;
@@ -258,7 +260,9 @@ export const LiveAnimatedMatchCard: React.FC<LiveAnimatedMatchCardProps> = ({
       {/* TV Bezel Viewport containing Animated Cricket Field */}
       <div
         className={`relative mt-2 flex-1 rounded-xl border-2 border-[#0b101b] ring-1 ring-white/10 bg-[#071c10] shadow-[inset_0_0_26px_rgba(0,0,0,0.85)] overflow-hidden flex items-center justify-center ${
-          topTv
+          compactDual
+            ? 'min-h-[210px] sm:min-h-[260px] lg:min-h-[290px] xl:min-h-[330px]'
+            : topTv
             ? 'min-h-[270px] sm:min-h-[360px] lg:min-h-[450px] xl:min-h-[505px]'
             : compact
             ? 'min-h-[185px] sm:min-h-[215px] lg:min-h-[235px] max-h-[265px]'
@@ -329,7 +333,9 @@ export const LiveAnimatedMatchCard: React.FC<LiveAnimatedMatchCardProps> = ({
 
         <svg
           viewBox="0 0 420 206"
-          className={`w-full h-full block select-none ${topTv ? 'max-h-[500px]' : 'max-h-[255px]'}`}
+          className={`w-full h-full block select-none ${
+            compactDual ? 'max-h-[325px]' : topTv ? 'max-h-[500px]' : 'max-h-[255px]'
+          }`}
           role="img"
           aria-label={`Animated live cricket view: ${battingTeam.shortName || battingTeam.code} ${battingTeam.score.runs}/${battingTeam.score.wickets}`}
         >
