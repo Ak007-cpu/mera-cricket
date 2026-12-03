@@ -24,7 +24,7 @@ const STUDIO_STATE_FILE = path.join(DATA_DIR, 'ai-news-studio.json');
 const AUDIO_CACHE_DIR = path.join(DATA_DIR, 'ai-news-audio');
 
 const DEFAULT_CONFIG: AiNewsStudioConfig = {
-  enabled: false,
+  enabled: true,
   autoSwitchOnNoMatch: true,
   companyName: 'DATA VAULT SPORTS HD',
   logoUrl: '',
