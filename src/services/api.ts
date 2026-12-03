@@ -1620,8 +1620,10 @@ function sendRawChunkXhr(opts: {
 
     let settled = false;
     let stalledOut = false;
+    let uploadCompleted = false;
     let lastLoaded = -1;
     let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    const responseWaitMs = Math.max(stallMs, 150_000);
 
     const clearStall = () => {
       if (stallTimer) {
@@ -1650,7 +1652,8 @@ function sendRawChunkXhr(opts: {
     };
 
     xhr.upload.onload = () => {
-      resetStall(Math.max(stallMs, 120_000));
+      uploadCompleted = true;
+      resetStall(responseWaitMs);
       opts.onChunkProgress?.(opts.chunk.size);
     };
 
@@ -1686,7 +1689,9 @@ function sendRawChunkXhr(opts: {
       reject(
         new Error(
           stalledOut
-            ? `Chunk upload stalled with no progress for ${Math.round(stallMs / 1000)}s.`
+            ? uploadCompleted
+              ? `Server took longer than ${Math.round(responseWaitMs / 1000)}s to finalize media chunk.`
+              : `Chunk upload stalled with no progress for ${Math.round(stallMs / 1000)}s.`
             : 'Chunk upload aborted.'
         )
       );

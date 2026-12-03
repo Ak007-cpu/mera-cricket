@@ -1321,7 +1321,8 @@ async function probeTvVideoStream(filePath: string): Promise<{
 
 async function optimizeTvMediaVideo(
   filePath: string,
-  ext: string
+  ext: string,
+  options?: { allowSlowTranscode?: boolean }
 ): Promise<{ finalPath: string; finalExt: string; optimized: boolean }> {
   const cleanExt = ext.toLowerCase();
   if (!TV_MEDIA_VIDEO_EXTS.has(cleanExt)) {
@@ -1341,7 +1342,7 @@ async function optimizeTvMediaVideo(
     (cleanExt === 'webm' && (!probe || ['vp8', 'vp9', 'av1'].includes(probe.videoCodec))) ||
     ((cleanExt === 'ogg' || cleanExt === 'ogv') && (!probe || probe.videoCodec === 'theora'));
 
-  if (isBrowserWebmOrOgg && stat.size <= TV_MEDIA_OPTIMIZE_MAX_BYTES) {
+  if (isBrowserWebmOrOgg) {
     return { finalPath: filePath, finalExt: cleanExt, optimized: false };
   }
 
@@ -1351,10 +1352,13 @@ async function optimizeTvMediaVideo(
     (!probe.pixFmt || probe.pixFmt === 'yuv420p') &&
     (!probe.audioCodec || probe.audioCodec === 'aac' || probe.audioCodec === 'mp3');
 
+  const needsFullTranscode = !isMp4Container || !isH264Safe;
+  const allowSlowTranscode = Boolean(options?.allowSlowTranscode);
+
+  // Never block an HTTP upload response on CPU-heavy libx264 re-encoding (can time out on Render/proxies).
+  // HTTP Range streaming (/api/media/tv/:filename) already serves files of any size up to 60 MB cleanly in 8 MiB slices.
   const needsTranscode =
-    !isMp4Container ||
-    !isH264Safe ||
-    stat.size > TV_MEDIA_OPTIMIZE_MAX_BYTES;
+    needsFullTranscode && (allowSlowTranscode || stat.size <= 8 * 1024 * 1024);
 
   const needsFaststartOnly =
     !needsTranscode && isMp4Container && (await doesMp4NeedFaststart(filePath));
@@ -1406,7 +1410,8 @@ async function optimizeTvMediaVideo(
 
   try {
     const started = Date.now();
-    await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 180000, maxBuffer: 4 * 1024 * 1024 });
+    const ffmpegTimeoutMs = allowSlowTranscode ? 180000 : 25000;
+    await execFileAsync('ffmpeg', ffmpegArgs, { timeout: ffmpegTimeoutMs, maxBuffer: 4 * 1024 * 1024 });
     const outStat = await fs.stat(tmpOut);
     if (!outStat.isFile() || outStat.size < 256) {
       throw new Error('FFmpeg produced an empty output file');
@@ -1740,7 +1745,7 @@ app.post(
       const rawSavedPath = path.join(TV_MEDIA_DIR, filename);
       await fs.writeFile(rawSavedPath, buf);
 
-      const optimized = await optimizeTvMediaVideo(rawSavedPath, ext);
+      const optimized = await optimizeTvMediaVideo(rawSavedPath, ext, { allowSlowTranscode: false });
       const finalFilename = path.basename(optimized.finalPath);
       const finalSize = fsSync.existsSync(optimized.finalPath)
         ? fsSync.statSync(optimized.finalPath).size
@@ -1896,7 +1901,7 @@ app.post(
       const rawSavedPath = path.join(TV_MEDIA_DIR, filename);
       await fs.rename(tmpPath, rawSavedPath);
 
-      const optimized = await optimizeTvMediaVideo(rawSavedPath, ext);
+      const optimized = await optimizeTvMediaVideo(rawSavedPath, ext, { allowSlowTranscode: false });
       const finalFilename = path.basename(optimized.finalPath);
       const finalSize = fsSync.existsSync(optimized.finalPath)
         ? fsSync.statSync(optimized.finalPath).size
