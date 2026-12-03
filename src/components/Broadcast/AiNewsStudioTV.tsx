@@ -36,7 +36,7 @@ export interface AiNewsStudioTVProps {
 }
 
 const DEFAULT_STUDIO_CONFIG: AiNewsStudioConfig = {
-  enabled: false,
+  enabled: true,
   autoSwitchOnNoMatch: true,
   companyName: 'DATA VAULT SPORTS HD',
   logoUrl: '',
@@ -47,14 +47,14 @@ const DEFAULT_STUDIO_CONFIG: AiNewsStudioConfig = {
   voiceName: 'Charon',
   voiceStyle: 'Authoritative, clear Pakistani Urdu television sports news anchor',
   speechRate: 1.0,
-  autoSpeak: true,
+  autoSpeak: false,
   tickerSpeed: 'normal',
   broadcastTickerEnabled: true,
   broadcastTickerMode: 'auto',
   broadcastTickerBreakingOnly: true,
   broadcastTickerManualText: '',
   broadcastCategoryFilter: 'All',
-  refreshIntervalMinutes: 15,
+  refreshIntervalMinutes: 60,
   bulletinDurationSec: 22,
   categories: [
     'pakistan_cricket',
@@ -94,7 +94,7 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
   const [studioState, setStudioState] = useState<AiNewsStudioState | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
+  const [isMuted, setIsMuted] = useState(true);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
@@ -110,6 +110,7 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
   const advanceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeBulletinKeyRef = useRef<string>('');
+  const userRequestedAudioRef = useRef<boolean>(false);
 
   const clearPlaybackTimers = useCallback(() => {
     if (advanceTimeoutRef.current) {
@@ -240,16 +241,16 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
     [clearPlaybackTimers, isPaused, bulletins.length, advanceBulletin]
   );
 
-  // Browser Web Speech Urdu fallback ONLY when server TTS endpoint fails/unavailable
+  // Browser Web Speech Urdu fallback ONLY when server TTS fails after an explicit user tap
   const speakWithBrowserFallback = useCallback(
     (bulletin: AiNewsBulletin) => {
       if (
         typeof window === 'undefined' ||
         !('speechSynthesis' in window) ||
-        isMuted ||
-        isPaused ||
-        !config.autoSpeak
+        !userRequestedAudioRef.current
       ) {
+        userRequestedAudioRef.current = false;
+        setIsMuted(true);
         scheduleTimedAdvance(config.bulletinDurationSec);
         return;
       }
@@ -275,26 +276,30 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
           setAudioProgressPct(15);
         };
         utterance.onend = () => {
+          userRequestedAudioRef.current = false;
           setIsSpeaking(false);
+          setIsMuted(true);
           setAudioProgressPct(100);
           if (!isPaused && bulletins.length > 1) {
             advanceTimeoutRef.current = setTimeout(() => advanceBulletin(1), 1800);
           }
         };
         utterance.onerror = () => {
+          userRequestedAudioRef.current = false;
           setIsSpeaking(false);
+          setIsMuted(true);
           scheduleTimedAdvance(config.bulletinDurationSec);
         };
         window.speechSynthesis.speak(utterance);
       } catch {
+        userRequestedAudioRef.current = false;
         setIsSpeaking(false);
+        setIsMuted(true);
         scheduleTimedAdvance(config.bulletinDurationSec);
       }
     },
     [
-      isMuted,
       isPaused,
-      config.autoSpeak,
       config.speechRate,
       config.bulletinDurationSec,
       bulletins.length,
@@ -303,18 +308,21 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
     ]
   );
 
+  // Generates and plays Urdu TTS strictly on explicit user tap (never called in background)
   const startBulletinVoice = useCallback(
     async (bulletin: AiNewsBulletin) => {
       stopAllAudio();
-      if (isPaused) return;
-
-      if (isMuted || !config.autoSpeak || !config.enabled) {
+      if (!userRequestedAudioRef.current || !config.enabled) {
+        userRequestedAudioRef.current = false;
+        setIsMuted(true);
         scheduleTimedAdvance(config.bulletinDurationSec);
         return;
       }
 
       const audioEl = audioRef.current;
       if (!audioEl) {
+        userRequestedAudioRef.current = false;
+        setIsMuted(true);
         scheduleTimedAdvance(config.bulletinDurationSec);
         return;
       }
@@ -340,9 +348,10 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
 
         const errName = String(err?.name || '');
         if (errName === 'NotAllowedError') {
-          // Browser blocked unmuted autoplay prior to user interaction
+          userRequestedAudioRef.current = false;
           setAutoplayBlocked(true);
           setIsSpeaking(false);
+          setIsMuted(true);
           scheduleTimedAdvance(config.bulletinDurationSec);
         } else {
           // Audio synthesis failed or unavailable -> fallback cleanly
@@ -352,9 +361,6 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
     },
     [
       stopAllAudio,
-      isPaused,
-      isMuted,
-      config.autoSpeak,
       config.enabled,
       config.voiceName,
       config.speechRate,
@@ -364,26 +370,46 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
     ]
   );
 
-  // Trigger audio playback whenever active bulletin, pause state, mute, or voice changes
+  // Reset audio when switching stories so TTS never auto-fetches or plays in the background
+  useEffect(() => {
+    userRequestedAudioRef.current = false;
+    setAutoplayBlocked(false);
+    setIsMuted(true);
+    stopAllAudio();
+  }, [currentBulletin?.id, stopAllAudio]);
+
+  // Silent timed story progression (never triggers TTS in background)
   useEffect(() => {
     if (!currentBulletin || isPaused) {
+      userRequestedAudioRef.current = false;
+      setIsMuted(true);
       stopAllAudio();
       return;
     }
-    startBulletinVoice(currentBulletin);
+
+    if (!userRequestedAudioRef.current) {
+      scheduleTimedAdvance(config.bulletinDurationSec);
+    }
 
     return () => {
-      stopAllAudio();
+      clearPlaybackTimers();
     };
   }, [
     currentBulletin?.id,
-    config.voiceName,
-    config.autoSpeak,
     isPaused,
-    isMuted,
-    startBulletinVoice,
-    stopAllAudio
+    config.bulletinDurationSec,
+    scheduleTimedAdvance,
+    stopAllAudio,
+    clearPlaybackTimers
   ]);
+
+  // Stop any playing audio on unmount
+  useEffect(() => {
+    return () => {
+      userRequestedAudioRef.current = false;
+      stopAllAudio();
+    };
+  }, [stopAllAudio]);
 
   // Keep speech rate updated live
   useEffect(() => {
@@ -405,25 +431,25 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
     };
 
     const handleEnded = () => {
+      userRequestedAudioRef.current = false;
       setIsSpeaking(false);
+      setIsMuted(true);
       setAudioProgressPct(100);
       if (!isPaused && bulletins.length > 1) {
         advanceTimeoutRef.current = setTimeout(() => {
           advanceBulletin(1);
         }, 1800);
-      } else if (!isPaused && bulletins.length === 1) {
-        advanceTimeoutRef.current = setTimeout(() => {
-          if (currentBulletin) startBulletinVoice(currentBulletin);
-        }, 5000);
       }
     };
 
     const handleError = () => {
       setIsLoadingAudio(false);
       setIsSpeaking(false);
-      if (currentBulletin && !isPaused && !isMuted && config.autoSpeak) {
+      if (currentBulletin && !isPaused && userRequestedAudioRef.current) {
         speakWithBrowserFallback(currentBulletin);
       } else {
+        userRequestedAudioRef.current = false;
+        setIsMuted(true);
         scheduleTimedAdvance(config.bulletinDurationSec);
       }
     };
@@ -439,36 +465,38 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
     };
   }, [
     isPaused,
-    isMuted,
     bulletins.length,
     currentBulletin,
-    config.autoSpeak,
     config.bulletinDurationSec,
     advanceBulletin,
-    startBulletinVoice,
     speakWithBrowserFallback,
     scheduleTimedAdvance
   ]);
 
   const handleEnableAudioClick = () => {
+    if (!currentBulletin) return;
+    userRequestedAudioRef.current = true;
     setAutoplayBlocked(false);
     setIsMuted(false);
-    if (currentBulletin && !isPaused) {
-      startBulletinVoice(currentBulletin);
-    }
+    setIsPaused(false);
+    startBulletinVoice(currentBulletin);
   };
 
   const handleToggleMute = () => {
-    setIsMuted((prev) => {
-      const next = !prev;
-      if (next) {
-        stopAllAudio();
-        scheduleTimedAdvance(config.bulletinDurationSec);
-      } else {
-        setAutoplayBlocked(false);
-      }
-      return next;
-    });
+    if (!isMuted || isSpeaking || isLoadingAudio) {
+      userRequestedAudioRef.current = false;
+      setIsMuted(true);
+      stopAllAudio();
+      scheduleTimedAdvance(config.bulletinDurationSec);
+      return;
+    }
+
+    if (!currentBulletin) return;
+    userRequestedAudioRef.current = true;
+    setAutoplayBlocked(false);
+    setIsMuted(false);
+    setIsPaused(false);
+    startBulletinVoice(currentBulletin);
   };
 
   const resolvedLogo = !failedLogo && config.logoUrl ? resolveAssetUrl(config.logoUrl) : defaultChannelLogo;
@@ -620,7 +648,8 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
           <button
             type="button"
             onClick={handleToggleMute}
-            aria-label={isMuted ? 'Unmute Urdu News Anchor' : 'Mute Urdu News Anchor'}
+            aria-label={isMuted ? 'Listen to Urdu News Anchor' : 'Stop Urdu News Anchor'}
+            title={isMuted ? 'Tap to listen in Urdu' : 'Stop Urdu voice'}
             className={`${
               mobileCompact
                 ? 'p-1 text-[10px]'
@@ -629,14 +658,14 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
                 : 'px-2.5 py-1.5 text-[11px]'
             } rounded-lg border font-bold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
               isMuted
-                ? 'bg-rose-500/20 border-rose-400/50 text-rose-200 hover:bg-rose-500/30'
+                ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 hover:bg-sky-500/30'
                 : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30'
             }`}
           >
             {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
             {!mobileCompact && (
               <span className={isCompactMode ? 'hidden md:inline' : 'hidden sm:inline'}>
-                {isMuted ? 'Muted' : 'Voice ON'}
+                {isMuted ? 'Listen' : isLoadingAudio ? 'Loading...' : 'Voice ON'}
               </span>
             )}
           </button>
@@ -645,6 +674,7 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
             type="button"
             onClick={() => {
               if (currentBulletin) {
+                userRequestedAudioRef.current = true;
                 setAutoplayBlocked(false);
                 setIsMuted(false);
                 setIsPaused(false);

@@ -2,6 +2,7 @@ import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { load } from 'cheerio';
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   AI_NEWS_CATEGORIES,
@@ -35,14 +36,14 @@ const DEFAULT_CONFIG: AiNewsStudioConfig = {
   voiceName: 'Charon',
   voiceStyle: 'Authoritative, clear Pakistani Urdu television sports news anchor',
   speechRate: 1.0,
-  autoSpeak: true,
+  autoSpeak: false,
   tickerSpeed: 'normal',
   broadcastTickerEnabled: true,
   broadcastTickerMode: 'auto',
   broadcastTickerBreakingOnly: true,
   broadcastTickerManualText: '',
   broadcastCategoryFilter: 'All',
-  refreshIntervalMinutes: 15,
+  refreshIntervalMinutes: 60,
   bulletinDurationSec: 22,
   categories: [
     'pakistan_cricket',
@@ -337,8 +338,136 @@ function classifyGeminiError(err: unknown): ClassifiedGeminiError {
     isModelNotFound: false,
     isTransient,
     retryAfterMs: 10 * 60_000,
-    userMessage: innerMessage.slice(0, 320) || 'Failed to fetch verified sports news via Google Search.'
-  };
+      userMessage: innerMessage.slice(0, 320) || 'Failed to generate Urdu sports news bulletins.'
+    };
+  }
+
+const RSS_NEWS_FEEDS: Array<{ sourceName: string; url: string }> = [
+  { sourceName: 'BBC Sport Cricket', url: 'https://feeds.bbci.co.uk/sport/cricket/rss.xml' },
+  { sourceName: 'ESPNcricinfo', url: 'https://www.espncricinfo.com/rss/content/story/feeds/0.xml' },
+  { sourceName: 'Dawn Sports', url: 'https://www.dawn.com/feeds/sport' },
+  { sourceName: 'Sky Sports Cricket', url: 'https://www.skysports.com/rss/12123' }
+];
+
+interface RssHeadlineItem {
+  title: string;
+  summary: string;
+  url: string;
+  sourceName: string;
+  publishedAt: string;
+  publishedTs: number;
+}
+
+function stripRssHtmlText(raw: string): string {
+  if (!raw) return '';
+  try {
+    const $ = load(raw);
+    return $.text().replace(/\s+/g, ' ').trim().slice(0, 320);
+  } catch {
+    return raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 320);
+  }
+}
+
+function parseRssDate(rawDate: string, fallbackIso: string): { iso: string; ts: number } {
+  if (!rawDate) return { iso: fallbackIso, ts: 0 };
+  const parsed = Date.parse(rawDate);
+  if (!Number.isNaN(parsed)) {
+    return {
+      iso: new Date(parsed).toISOString().slice(0, 10),
+      ts: parsed
+    };
+  }
+  return { iso: fallbackIso, ts: 0 };
+}
+
+async function fetchSingleRssFeed(
+  feed: { sourceName: string; url: string },
+  fallbackIso: string
+): Promise<RssHeadlineItem[]> {
+  try {
+    const res = await fetch(feed.url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; LiveCricketHD/2.0; +https://livecricket.app)',
+        Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*'
+      },
+      signal: AbortSignal.timeout(7000)
+    });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    if (!xml || !xml.includes('<')) return [];
+
+    const $ = load(xml, { xmlMode: true });
+    const items: RssHeadlineItem[] = [];
+
+    const nodes = $('item').length > 0 ? $('item') : $('entry');
+    nodes.each((_idx, el) => {
+      if (items.length >= 10) return false;
+      const node = $(el);
+      const title = node.find('title').first().text().replace(/\s+/g, ' ').trim().slice(0, 180);
+      if (!title) return;
+
+      const rawLink =
+        node.find('link').first().text().trim() ||
+        node.find('link').first().attr('href')?.trim() ||
+        '';
+      const url = sanitizeHttpUrl(rawLink) || feed.url;
+
+      const rawDesc =
+        node.find('description').first().text() ||
+        node.find('summary').first().text() ||
+        node.find('content\\:encoded').first().text() ||
+        '';
+      const summary = stripRssHtmlText(rawDesc) || title;
+
+      const rawDate =
+        node.find('pubDate').first().text().trim() ||
+        node.find('dc\\:date').first().text().trim() ||
+        node.find('published').first().text().trim() ||
+        node.find('updated').first().text().trim();
+      const { iso, ts } = parseRssDate(rawDate, fallbackIso);
+
+      items.push({
+        title,
+        summary,
+        url,
+        sourceName: feed.sourceName,
+        publishedAt: iso,
+        publishedTs: ts
+      });
+    });
+
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchRssCricketHeadlines(fallbackIso: string): Promise<RssHeadlineItem[]> {
+  const settled = await Promise.allSettled(
+    RSS_NEWS_FEEDS.map((feed) => fetchSingleRssFeed(feed, fallbackIso))
+  );
+
+  const perFeedLists: RssHeadlineItem[][] = settled.map((r) =>
+    r.status === 'fulfilled' ? r.value : []
+  );
+
+  // Interleave headlines across feeds so every source gets fair representation, deduplicated by title
+  const interleaved: RssHeadlineItem[] = [];
+  const seenFingerprints = new Set<string>();
+  const maxLen = Math.max(0, ...perFeedLists.map((list) => list.length));
+
+  for (let i = 0; i < maxLen; i++) {
+    for (const list of perFeedLists) {
+      const candidate = list[i];
+      if (!candidate) continue;
+      const fp = normalizeTitleFingerprint(candidate.title);
+      if (!fp || seenFingerprints.has(fp)) continue;
+      seenFingerprints.add(fp);
+      interleaved.push(candidate);
+    }
+  }
+
+  return interleaved;
 }
 
 function extractJsonFromModelText(raw: string): { bulletins?: Array<Record<string, any>> } | null {
@@ -377,7 +506,7 @@ function extractJsonFromModelText(raw: string): { bulletins?: Array<Record<strin
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not set on the server. AI Google Search & Urdu TTS require a valid Gemini API key.');
+    throw new Error('GEMINI_API_KEY is not set on the server. AI Urdu bulletin writer & TTS require a valid Gemini API key.');
   }
   return new GoogleGenAI({
     apiKey,
@@ -801,174 +930,123 @@ class AiNewsStudioService {
     const intervalMs = Math.max(5, this.data.config.refreshIntervalMinutes) * 60_000;
 
     try {
-      const ai = getAiClient();
       const todayIso = new Date().toISOString().slice(0, 10);
       const selectedCats =
         this.data.config.categories.length > 0
           ? this.data.config.categories
           : DEFAULT_CONFIG.categories;
 
+      // 1. Fetch verified headlines directly from RSS feeds (zero Gemini Search Grounding usage)
+      const allRssHeadlines = await fetchRssCricketHeadlines(todayIso);
+      if (allRssHeadlines.length === 0) {
+        throw new Error(
+          'Could not fetch headlines from BBC Sport Cricket, ESPNcricinfo, Dawn Sports, or Sky Sports Cricket RSS feeds.'
+        );
+      }
+
+      const historySet = new Set(this.data.coveredHistory);
+      const unvisitedRss = allRssHeadlines.filter((h) => !historySet.has(normalizeTitleFingerprint(h.title)));
+      const rssPool = (unvisitedRss.length >= 4 ? unvisitedRss : allRssHeadlines).slice(0, 14);
+
+      const extractedSources: AiNewsSourceAttribution[] = rssPool.map((item) => ({
+        name: item.sourceName,
+        url: item.url
+      }));
+
+      const rssFeedDigest = rssPool
+        .map(
+          (item, idx) =>
+            `[${idx}] Source: ${item.sourceName} | Date: ${item.publishedAt} | Headline: ${item.title} | Summary: ${item.summary}`
+        )
+        .join('\n');
+
       const catPromptList = selectedCats
         .map((c) => `- ${c}: ${CATEGORY_SEARCH_DESCRIPTIONS[c]}`)
         .join('\n');
 
-      const recentHistorySnippet = this.data.coveredHistory.slice(0, 35).join('\n- ');
-
-      // Single-call Google Search grounding + Pakistani Urdu Broadcast Producer (minimizes API quota usage)
-      const groundedBroadcastPrompt = `Current date: ${todayIso}.
+      // 2. Use Gemini ONLY to write the Urdu bulletins from the fetched RSS headlines (no search tools)
+      const ai = getAiClient();
+      const urduWriterPrompt = `Current date: ${todayIso}.
 You are the Senior Urdu Sports News Producer at "${this.data.config.companyName}".
-Search Google right now for the LATEST verified sports and cricket news from reliable sports journalism sources (e.g. ESPNcricinfo, BBC Sport, ICC Cricket, Dawn Sports, Geo Super, Cricbuzz, Wisden, Reuters Sports).
 
-Focus on these requested categories:
+Below are verified sports & cricket headlines just fetched from official RSS feeds (BBC Sport Cricket, ESPNcricinfo, Dawn Sports, Sky Sports Cricket):
+
+${rssFeedDigest}
+
+Requested editorial focus categories:
 ${catPromptList}
 
-RECENTLY BROADCAST HEADLINES TO AVOID REPEATING (unless a major new verified update happened):
-${recentHistorySnippet ? `- ${recentHistorySnippet}` : '- None yet'}
-
-CRITICAL ACCURACY INSTRUCTIONS:
-- Report ONLY verified facts, actual match results, official squad/transfer announcements, verified injuries, confirmed schedules, and major sports headlines appearing in Google Search results.
-- NEVER fabricate or guess scores, quotes, dates, or events.
-
 TASK:
-Select up to 6 distinct, fresh, high-interest verified stories from your Google Search results and output a single valid JSON object inside a \`\`\`json code block matching this exact structure:
-{
-  "bulletins": [
-    {
-      "category": "one of [${selectedCats.join(', ')}]",
-      "editorialCategory": "one of ['Domestic', 'International', 'Transfers', 'ICC', 'Match Update', 'Injuries', 'Breaking', 'General']",
-      "isBreaking": false,
-      "englishHeadline": "Concise factual English headline (max 110 chars)",
-      "urduHeadline": "Crisp authentic Urdu news headline in Urdu script (max 140 chars)",
-      "urduScript": "Natural 2 to 4 sentence Pakistani TV sports anchor spoken script in clear Urdu script (never invent quotes or facts; story 1 may open with ناظرین، ${this.data.config.companyName} کے نیوز بلیٹن میں خوش آمدید!)",
-      "urduSummaryPoints": ["Short Urdu bullet point 1", "Short Urdu bullet point 2"],
-      "tickerUrdu": "Single short punchy Urdu headline for bottom TV ticker",
-      "tickerEnglish": "Single short factual English headline for ticker",
-      "matchedPlayerName": "Full player name if centered on one cricketer, else empty string",
-      "matchedTeamCode": "Uppercase code (PAK, IND, AUS, ENG, NZ, SA, SL, BAN, WI, AFG) or empty string",
-      "publishedAt": "${todayIso}"
-    }
-  ]
-}
-Return ONLY valid JSON inside the \`\`\`json block.`;
+Select up to 6 distinct, high-interest stories from the numbered RSS headlines above and write crisp Pakistani TV Urdu sports bulletins.
+- Base every fact strictly on the RSS headlines and summaries provided above. Never invent scores, quotes, dates, or match details.
+- Story 0 may open its urduScript with: ناظرین، ${this.data.config.companyName} کے نیوز بلیٹن میں خوش آمدید!
+- Set sourceIndices to the exact [index] number(s) of the matching RSS item(s) above.
+- Keep englishHeadline concise (max 110 chars), urduHeadline crisp in Urdu script (max 140 chars), urduScript 2 to 4 natural TV anchor sentences in clear Urdu script, and provide 2 short Urdu summary points plus short Urdu and English ticker headlines.`;
 
-      const searchResponse = await this.generateWithTransientRetry(() =>
+      const scriptResponse = await this.generateWithTransientRetry(() =>
         ai.models.generateContent({
           model: 'gemini-4-hydrogen',
-          contents: groundedBroadcastPrompt,
+          contents: urduWriterPrompt,
           config: {
-            tools: [{ googleSearch: {} }]
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                bulletins: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      category: { type: Type.STRING },
+                      editorialCategory: { type: Type.STRING },
+                      isBreaking: { type: Type.BOOLEAN },
+                      englishHeadline: { type: Type.STRING },
+                      urduHeadline: { type: Type.STRING },
+                      urduScript: { type: Type.STRING },
+                      urduSummaryPoints: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING }
+                      },
+                      tickerUrdu: { type: Type.STRING },
+                      tickerEnglish: { type: Type.STRING },
+                      matchedPlayerName: { type: Type.STRING },
+                      matchedTeamCode: { type: Type.STRING },
+                      sourceIndices: {
+                        type: Type.ARRAY,
+                        items: { type: Type.INTEGER }
+                      },
+                      publishedAt: { type: Type.STRING }
+                    },
+                    required: [
+                      'category',
+                      'editorialCategory',
+                      'isBreaking',
+                      'englishHeadline',
+                      'urduHeadline',
+                      'urduScript',
+                      'urduSummaryPoints',
+                      'tickerUrdu',
+                      'tickerEnglish',
+                      'sourceIndices',
+                      'publishedAt'
+                    ]
+                  }
+                }
+              },
+              required: ['bulletins']
+            }
           }
         })
       );
 
-      const groundedText = (searchResponse.text || '').trim();
-      if (!groundedText) {
-        throw new Error('Google Search returned an empty briefing.');
-      }
-
-      const groundingChunks = searchResponse.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-      const extractedSources: AiNewsSourceAttribution[] = [];
-      const seenUrls = new Set<string>();
-
-      for (const chunk of groundingChunks) {
-        const uri = chunk?.web?.uri;
-        if (!uri || !/^https?:\/\//i.test(uri) || seenUrls.has(uri)) continue;
-        seenUrls.add(uri);
-        let hostName = '';
-        try {
-          hostName = new URL(uri).hostname.replace(/^www\./, '');
-        } catch {}
-        const rawTitle = (chunk?.web?.title || '').trim();
-        const name = rawTitle && rawTitle.length <= 60 ? rawTitle : hostName || 'Verified Web Source';
-        extractedSources.push({ name, url: uri });
-      }
-
-      let parsed = extractJsonFromModelText(groundedText);
-      let rawItems = Array.isArray(parsed?.bulletins) ? parsed.bulletins : [];
-
-      // Fallback formatting pass with lighter model ONLY if the single grounded response was prose instead of JSON
-      if (rawItems.length === 0) {
-        const sourceListForPrompt = extractedSources
-          .slice(0, 20)
-          .map((s, idx) => `[${idx}] ${s.name} (${s.url})`)
-          .join('\n');
-
-        const scriptPrompt = `You are the Senior Urdu Sports News Producer at "${this.data.config.companyName}".
-Convert this verified Google Search sports briefing from ${todayIso} into structured Urdu TV bulletins JSON without adding any unverified facts.
-
-VERIFIED SEARCH BRIEFING:
-${groundedText}
-
-VERIFIED GROUNDING SOURCES:
-${sourceListForPrompt || '[0] Verified Google Search Wire'}
-
-Categories allowed: ${selectedCats.join(', ')}`;
-
-        const scriptResponse = await this.generateWithTransientRetry(() =>
-          ai.models.generateContent({
-            model: 'gemini-3.1-flash-lite',
-            contents: scriptPrompt,
-            config: {
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  bulletins: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        category: { type: Type.STRING },
-                        editorialCategory: { type: Type.STRING },
-                        isBreaking: { type: Type.BOOLEAN },
-                        englishHeadline: { type: Type.STRING },
-                        urduHeadline: { type: Type.STRING },
-                        urduScript: { type: Type.STRING },
-                        urduSummaryPoints: {
-                          type: Type.ARRAY,
-                          items: { type: Type.STRING }
-                        },
-                        tickerUrdu: { type: Type.STRING },
-                        tickerEnglish: { type: Type.STRING },
-                        matchedPlayerName: { type: Type.STRING },
-                        matchedTeamCode: { type: Type.STRING },
-                        sourceIndices: {
-                          type: Type.ARRAY,
-                          items: { type: Type.INTEGER }
-                        },
-                        publishedAt: { type: Type.STRING }
-                      },
-                      required: [
-                        'category',
-                        'editorialCategory',
-                        'isBreaking',
-                        'englishHeadline',
-                        'urduHeadline',
-                        'urduScript',
-                        'urduSummaryPoints',
-                        'tickerUrdu',
-                        'tickerEnglish',
-                        'publishedAt'
-                      ]
-                    }
-                  }
-                },
-                required: ['bulletins']
-              }
-            }
-          })
-        );
-
-        const rawJson = (scriptResponse.text || '').trim();
-        parsed = extractJsonFromModelText(rawJson);
-        rawItems = Array.isArray(parsed?.bulletins) ? parsed.bulletins : [];
-      }
+      const rawJson = (scriptResponse.text || '').trim();
+      const parsed = extractJsonFromModelText(rawJson);
+      const rawItems = Array.isArray(parsed?.bulletins) ? parsed.bulletins : [];
 
       if (rawItems.length === 0) {
-        throw new Error('AI Script Producer did not return any verified bulletins.');
+        throw new Error('AI Urdu Bulletin Writer did not return any bulletins.');
       }
 
-      const historySet = new Set(this.data.coveredHistory);
       const freshBulletins: AiNewsBulletin[] = [];
       const fallbackBulletins: AiNewsBulletin[] = [];
 
@@ -995,6 +1073,8 @@ Categories allowed: ${selectedCats.join(', ')}`;
           srcIndices.length > 0
             ? srcIndices.slice(0, 3).map((idx) => extractedSources[idx])
             : extractedSources.slice(0, 2);
+
+        const primaryRssItem = srcIndices.length > 0 ? rssPool[srcIndices[0]] : undefined;
 
         const detection = detectTeamAndPlayer(
           `${englishHeadline} ${item.matchedPlayerName || ''}`,
@@ -1037,7 +1117,7 @@ Categories allowed: ${selectedCats.join(', ')}`;
           matchedTeamCode: detection.teamCode,
           imageUrl: detection.imageUrl,
           sources,
-          publishedAt: String(item.publishedAt || todayIso).trim().slice(0, 32),
+          publishedAt: String(item.publishedAt || primaryRssItem?.publishedAt || todayIso).trim().slice(0, 32),
           createdAt: Date.now()
         };
 
@@ -1051,7 +1131,7 @@ Categories allowed: ${selectedCats.join(', ')}`;
 
       const chosen = freshBulletins.length > 0 ? freshBulletins : fallbackBulletins;
       if (chosen.length === 0) {
-        throw new Error('No valid bulletins could be constructed from grounded search.');
+        throw new Error('No valid Urdu bulletins could be constructed from RSS headlines.');
       }
 
       const updatedHistory = [...this.data.coveredHistory];
@@ -1073,7 +1153,7 @@ Categories allowed: ${selectedCats.join(', ')}`;
       await this.cleanupOldAudioCache(new Set(this.data.bulletins.map((b) => b.id)));
 
       console.log(
-        `[AI-NEWS-STUDIO] Synced ${this.data.bulletins.length} grounded Urdu bulletins (${options.triggerSource || 'manual'}) with ${extractedSources.length} verified sources.`
+        `[AI-NEWS-STUDIO] Synced ${this.data.bulletins.length} Urdu bulletins from ${rssPool.length} RSS headlines (${options.triggerSource || 'manual'}).`
       );
     } catch (err: any) {
       const classified = classifyGeminiError(err);
