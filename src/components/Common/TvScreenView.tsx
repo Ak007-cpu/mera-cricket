@@ -600,27 +600,27 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
             embedded
               ? isMobile
                 ? compactDual
-                  ? 'w-full aspect-video min-h-[155px] max-h-[190px] flex items-center justify-center'
+                  ? 'w-full aspect-video min-h-[205px] flex items-center justify-center'
                   : 'w-full aspect-video min-h-[185px] flex items-center justify-center'
                 : compactDual
-                ? 'w-full aspect-video min-h-[210px] sm:min-h-[250px] lg:min-h-[280px] flex-1 flex items-center justify-center'
+                ? 'w-full aspect-video min-h-[245px] sm:min-h-[300px] lg:min-h-[345px] flex-1 flex items-center justify-center'
                 : 'w-full aspect-video min-h-[280px] sm:min-h-[400px] lg:min-h-[500px] xl:min-h-[570px] flex items-center justify-center'
               : showingAd
               ? isMobile
                 ? compactDual
-                  ? 'aspect-video min-h-[160px] max-h-[195px]'
+                  ? 'aspect-video min-h-[205px]'
                   : 'aspect-video min-h-[220px]'
                 : isObs
                 ? 'aspect-video max-h-[340px]'
                 : compactDual
-                ? 'aspect-video min-h-[210px] sm:min-h-[260px]'
+                ? 'aspect-video min-h-[245px] sm:min-h-[300px] lg:min-h-[345px]'
                 : 'aspect-video min-h-[320px] sm:min-h-[460px] lg:min-h-[620px]'
               : isMobile
               ? compactDual
-                ? 'min-h-[160px] max-h-[195px] aspect-video flex items-center justify-center'
+                ? 'min-h-[205px] aspect-video flex items-center justify-center'
                 : 'min-h-[220px] aspect-video flex items-center justify-center'
               : compactDual
-              ? 'min-h-[210px] sm:min-h-[260px] aspect-video flex items-center justify-center'
+              ? 'min-h-[245px] sm:min-h-[300px] lg:min-h-[345px] aspect-video flex items-center justify-center'
               : 'min-h-[320px] sm:min-h-[460px] lg:min-h-[580px] aspect-video flex items-center justify-center'
           }`}
         >

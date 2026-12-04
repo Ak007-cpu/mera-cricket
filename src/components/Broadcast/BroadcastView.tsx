@@ -1024,8 +1024,8 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
               onVideoPlaybackError={checkBroadcastVideoStatus}
             />
           ) : (
-            <div className="w-full max-w-[1520px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
-              <div className="lg:col-span-6 flex">
+            <div className="w-full max-w-[1520px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch lg:items-center">
+              <div className="lg:col-span-7 flex">
                 <div className="w-full bg-white/95 dark:bg-[#0a1329]/90 backdrop-blur-md border border-slate-300 dark:border-slate-700/80 rounded-2xl p-1.5 shadow-md dark:shadow-xl flex flex-col">
                   <TvScreenView
                     tvScreen={tvScreen}
@@ -1038,7 +1038,7 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
                   />
                 </div>
               </div>
-              <div className="lg:col-span-6 flex">
+              <div className="lg:col-span-5 flex">
                 <AiNewsStudioTV
                   compact
                   nextMatch={effectiveMonetization?.broadcastSettings?.nextMatch}
@@ -1681,8 +1681,8 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
         </section>
 
         {/* TIER 3 (BELOW SCORE & PLAYERS): Dual Broadcast TV / Live Ground Screen + AI Studio Screen */}
-        <section className="w-full max-w-[1520px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
-          <div className="lg:col-span-6 flex flex-col">
+        <section className="w-full max-w-[1520px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch lg:items-center">
+          <div className="lg:col-span-7 flex flex-col">
             {(!ignoreHoldScreen && tvScreen?.enabled) || displayMatch.gameState === 'scheduled' ? (
               <div className="w-full flex-1 bg-white/95 dark:bg-[#0a1329]/90 backdrop-blur-md border border-slate-300 dark:border-slate-700/80 rounded-2xl p-1.5 shadow-md dark:shadow-xl flex flex-col justify-between">
                 <TvScreenView
@@ -1710,7 +1710,7 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
               />
             )}
           </div>
-          <div className="lg:col-span-6 flex flex-col">
+          <div className="lg:col-span-5 flex flex-col">
             <AiNewsStudioTV
               compact
               nextMatch={effectiveMonetization?.broadcastSettings?.nextMatch}

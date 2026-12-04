@@ -103,7 +103,7 @@ export const ScrollingNewsTicker: React.FC<ScrollingNewsTickerProps> = ({
     const base = effectiveState?.config;
     if (!base && !previewConfigOverride) return null;
     return {
-      companyName: previewConfigOverride?.companyName ?? base?.companyName ?? 'DATA VAULT SPORTS HD',
+      companyName: previewConfigOverride?.companyName ?? base?.companyName ?? 'ADVERTISEMENT SCREEN',
       tickerSpeed: previewConfigOverride?.tickerSpeed ?? base?.tickerSpeed ?? 'normal',
       broadcastTickerEnabled:
         previewConfigOverride?.broadcastTickerEnabled ?? base?.broadcastTickerEnabled ?? true,
@@ -129,7 +129,7 @@ export const ScrollingNewsTicker: React.FC<ScrollingNewsTickerProps> = ({
     const mode = effectiveConfig?.broadcastTickerMode || 'auto';
     const breakingOnly = effectiveConfig?.broadcastTickerBreakingOnly ?? true;
     const manualText = (effectiveConfig?.broadcastTickerManualText || '').trim();
-    const companyName = effectiveConfig?.companyName || 'DATA VAULT SPORTS HD';
+    const companyName = effectiveConfig?.companyName || 'ADVERTISEMENT SCREEN';
 
     const manualEntries: TickerEntry[] = manualText
       ? splitManualTickerLines(manualText).map((line, idx) => {
@@ -222,7 +222,7 @@ export const ScrollingNewsTicker: React.FC<ScrollingNewsTickerProps> = ({
   }
 
   const hasBreaking = entries.some((entry) => entry.isBreaking);
-  const companyCue = effectiveConfig?.companyName || 'DATA VAULT SPORTS HD';
+  const companyCue = effectiveConfig?.companyName || 'ADVERTISEMENT SCREEN';
   const modeCue =
     effectiveConfig?.broadcastTickerMode === 'manual'
       ? 'Studio Alert'

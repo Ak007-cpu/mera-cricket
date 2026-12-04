@@ -981,6 +981,10 @@ export interface AiNewsStudioConfig {
   bulletinDurationSec: number;
   categories: AiNewsCategory[];
   showSourcesOnScreen: boolean;
+  sponsorAdEnabled?: boolean;
+  sponsorAdCompanyName?: string;
+  sponsorAdVideoUrl?: string;
+  sponsorAdLinkUrl?: string;
   updatedAt: number;
 }
 

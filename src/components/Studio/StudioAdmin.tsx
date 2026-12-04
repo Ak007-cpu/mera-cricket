@@ -2156,7 +2156,7 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
           >
             <Radio className="w-4 h-4 text-amber-300" />
             <span>AI News Studio</span>
-            <span className="w-2 h-2 rounded-full bg-amber-300 animate-pulse" title="DATA VAULT SPORTS HD" />
+            <span className="w-2 h-2 rounded-full bg-amber-300 animate-pulse" title="ADVERTISEMENT SCREEN" />
           </button>
         )}
 

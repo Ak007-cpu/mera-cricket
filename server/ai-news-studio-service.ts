@@ -27,7 +27,7 @@ const AUDIO_CACHE_DIR = path.join(DATA_DIR, 'ai-news-audio');
 const DEFAULT_CONFIG: AiNewsStudioConfig = {
   enabled: true,
   autoSwitchOnNoMatch: true,
-  companyName: 'DATA VAULT SPORTS HD',
+  companyName: 'ADVERTISEMENT SCREEN',
   logoUrl: '',
   anchorId: 'male_pk',
   anchorName: 'Zain Tariq',
@@ -56,6 +56,10 @@ const DEFAULT_CONFIG: AiNewsStudioConfig = {
     'major_sports'
   ],
   showSourcesOnScreen: true,
+  sponsorAdEnabled: false,
+  sponsorAdCompanyName: '',
+  sponsorAdVideoUrl: '',
+  sponsorAdLinkUrl: '',
   updatedAt: 0
 };
 
@@ -624,8 +628,17 @@ class AiNewsStudioService {
         shouldSaveNormalized = true;
       }
 
+      const mergedConfig = this.mergeConfig(parsed.config);
+      if (
+        typeof parsed.config?.companyName === 'string' &&
+        parsed.config.companyName.trim().toUpperCase() === 'DATA VAULT SPORTS HD'
+      ) {
+        mergedConfig.companyName = 'ADVERTISEMENT SCREEN';
+        shouldSaveNormalized = true;
+      }
+
       this.data = {
-        config: this.mergeConfig(parsed.config),
+        config: mergedConfig,
         bulletins: Array.isArray(parsed.bulletins)
           ? parsed.bulletins.slice(0, 12).map((b) => ({
               ...b,
@@ -777,6 +790,22 @@ class AiNewsStudioService {
         typeof patch.showSourcesOnScreen === 'boolean'
           ? patch.showSourcesOnScreen
           : base.showSourcesOnScreen,
+      sponsorAdEnabled:
+        typeof patch.sponsorAdEnabled === 'boolean'
+          ? patch.sponsorAdEnabled
+          : base.sponsorAdEnabled ?? false,
+      sponsorAdCompanyName:
+        typeof patch.sponsorAdCompanyName === 'string'
+          ? patch.sponsorAdCompanyName.trim().slice(0, 60)
+          : base.sponsorAdCompanyName || '',
+      sponsorAdVideoUrl:
+        typeof patch.sponsorAdVideoUrl === 'string'
+          ? sanitizeHttpUrl(patch.sponsorAdVideoUrl)
+          : base.sponsorAdVideoUrl || '',
+      sponsorAdLinkUrl:
+        typeof patch.sponsorAdLinkUrl === 'string'
+          ? sanitizeHttpUrl(patch.sponsorAdLinkUrl)
+          : base.sponsorAdLinkUrl || '',
       updatedAt: Date.now()
     };
   }
@@ -1223,7 +1252,7 @@ Select up to 6 distinct, high-interest stories from the numbered RSS headlines a
         ? (voiceNameInput as AiNewsVoiceName)
         : this.data.config.voiceName;
     const anchor = (anchorNameInput || this.data.config.anchorName || 'Zain Tariq').trim();
-    const company = this.data.config.companyName || 'DATA VAULT SPORTS HD';
+    const company = this.data.config.companyName || 'ADVERTISEMENT SCREEN';
     const sampleText = `السلام علیکم ناظرین، میں ہوں ${anchor} اور آپ دیکھ رہے ہیں ${company}۔ تازہ ترین کرکٹ اور اسپورٹس خبروں کے ساتھ ہم آپ کے ساتھ موجود ہیں۔`;
     return this.generateUrduTtsWav(sampleText, voiceName, this.data.config.voiceStyle);
   }

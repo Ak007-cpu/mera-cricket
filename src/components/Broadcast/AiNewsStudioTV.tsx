@@ -39,7 +39,7 @@ export interface AiNewsStudioTVProps {
 const DEFAULT_STUDIO_CONFIG: AiNewsStudioConfig = {
   enabled: true,
   autoSwitchOnNoMatch: true,
-  companyName: 'DATA VAULT SPORTS HD',
+  companyName: 'ADVERTISEMENT SCREEN',
   logoUrl: '',
   anchorId: 'male_pk',
   anchorName: 'Zain Tariq',
@@ -68,6 +68,10 @@ const DEFAULT_STUDIO_CONFIG: AiNewsStudioConfig = {
     'major_sports'
   ],
   showSourcesOnScreen: true,
+  sponsorAdEnabled: false,
+  sponsorAdCompanyName: '',
+  sponsorAdVideoUrl: '',
+  sponsorAdLinkUrl: '',
   updatedAt: 0
 };
 
@@ -106,6 +110,8 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
   const [failedLogo, setFailedLogo] = useState(false);
   const [failedAnchor, setFailedAnchor] = useState(false);
   const [failedStoryImages, setFailedStoryImages] = useState<Record<string, boolean>>({});
+  const [isSponsorMuted, setIsSponsorMuted] = useState(true);
+  const [sponsorVideoError, setSponsorVideoError] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const advanceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -196,6 +202,16 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
   }, []);
 
   const config = studioState?.config || DEFAULT_STUDIO_CONFIG;
+  const resolvedSponsorVideoUrl = config.sponsorAdVideoUrl
+    ? resolveAssetUrl(config.sponsorAdVideoUrl)
+    : '';
+  const resolvedSponsorLinkUrl = config.sponsorAdLinkUrl
+    ? resolveAssetUrl(config.sponsorAdLinkUrl)
+    : '';
+  const isSponsorAdMode = Boolean(
+    config.sponsorAdEnabled && resolvedSponsorVideoUrl && !sponsorVideoError
+  );
+
   const rawBulletins = studioState?.bulletins || [];
   const bulletins = useMemo(() => {
     const filter = config.broadcastCategoryFilter || 'All';
@@ -203,6 +219,10 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
     const filtered = rawBulletins.filter((b) => b.editorialCategory === filter);
     return filtered.length > 0 ? filtered : rawBulletins;
   }, [rawBulletins, config.broadcastCategoryFilter]);
+
+  useEffect(() => {
+    setSponsorVideoError(false);
+  }, [resolvedSponsorVideoUrl, config.sponsorAdEnabled]);
 
   useEffect(() => {
     if (bulletins.length > 0 && activeIndex >= bulletins.length) {
@@ -313,10 +333,12 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
   const startBulletinVoice = useCallback(
     async (bulletin: AiNewsBulletin) => {
       stopAllAudio();
-      if (!userRequestedAudioRef.current || !config.enabled) {
+      if (!userRequestedAudioRef.current || !config.enabled || isSponsorAdMode) {
         userRequestedAudioRef.current = false;
         setIsMuted(true);
-        scheduleTimedAdvance(config.bulletinDurationSec);
+        if (!isSponsorAdMode) {
+          scheduleTimedAdvance(config.bulletinDurationSec);
+        }
         return;
       }
 
@@ -381,7 +403,7 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
 
   // Silent timed story progression (never triggers TTS in background)
   useEffect(() => {
-    if (!currentBulletin || isPaused) {
+    if (!currentBulletin || isPaused || isSponsorAdMode) {
       userRequestedAudioRef.current = false;
       setIsMuted(true);
       stopAllAudio();
@@ -398,6 +420,7 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
   }, [
     currentBulletin?.id,
     isPaused,
+    isSponsorAdMode,
     config.bulletinDurationSec,
     scheduleTimedAdvance,
     stopAllAudio,
@@ -550,7 +573,87 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
     config.broadcastTickerManualText
   ]);
 
-  const stageContent = (
+  const sponsorStageContent = (
+    <div className="relative w-full h-full overflow-hidden bg-black text-white flex flex-col justify-between select-none">
+      {/* Hidden Studio WAV Player */}
+      <audio ref={audioRef} preload="auto" className="hidden" />
+
+      {/* Top Sponsor Bar */}
+      <header
+        className={`relative z-20 flex items-center justify-between gap-2 bg-slate-950/90 backdrop-blur-md border-b border-amber-400/30 shrink-0 ${
+          mobileCompact ? 'px-2 py-1' : isCompactMode ? 'px-2.5 py-1' : 'px-3.5 py-1.5'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            className={`${
+              mobileCompact ? 'px-1.5 py-0.5 text-[8px]' : 'px-2 py-0.5 text-[9px]'
+            } rounded bg-amber-400 text-slate-950 font-score font-black uppercase tracking-wider shrink-0`}
+          >
+            SPONSORED
+          </span>
+          <span
+            className={`font-score font-bold tracking-wide text-amber-100 truncate ${
+              mobileCompact ? 'text-[10px]' : isCompactMode ? 'text-[11px]' : 'text-xs'
+            }`}
+          >
+            {config.sponsorAdCompanyName?.trim() || config.companyName}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {resolvedSponsorLinkUrl && (
+            <a
+              href={resolvedSponsorLinkUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+            >
+              <span>Visit</span>
+              <ExternalLink className="w-2.5 h-2.5" />
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => setIsSponsorMuted((m) => !m)}
+            aria-label={isSponsorMuted ? 'Unmute sponsor video' : 'Mute sponsor video'}
+            className={`px-2 py-0.5 rounded-md border text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+              isSponsorMuted
+                ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 hover:bg-sky-500/30'
+                : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30'
+            }`}
+          >
+            {isSponsorMuted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+            <span>{isSponsorMuted ? 'Sound' : 'Sound ON'}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Sponsor Video Player */}
+      <div
+        className={`relative flex-1 min-h-0 w-full bg-black flex items-center justify-center overflow-hidden ${
+          mobileCompact
+            ? 'aspect-video min-h-[165px]'
+            : isCompactMode
+            ? 'aspect-video min-h-[210px] sm:min-h-[235px]'
+            : 'flex-1'
+        }`}
+      >
+        <video
+          key={resolvedSponsorVideoUrl}
+          src={resolvedSponsorVideoUrl}
+          autoPlay
+          loop
+          muted={isSponsorMuted}
+          playsInline
+          onError={() => setSponsorVideoError(true)}
+          className="w-full h-full object-contain bg-black"
+        />
+      </div>
+    </div>
+  );
+
+  const stageContent = isSponsorAdMode ? sponsorStageContent : (
     <div className="relative w-full h-full overflow-hidden bg-[#030916] text-white flex flex-col justify-between select-none">
       {/* Hidden Studio WAV Player */}
       <audio ref={audioRef} preload="auto" className="hidden" />
@@ -559,7 +662,7 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
       <div className="pointer-events-none absolute inset-0 z-0">
         <img
           src={studioBackdropImg}
-          alt="DATA VAULT SPORTS HD Broadcast Studio"
+          alt="ADVERTISEMENT SCREEN Broadcast Studio"
           className="w-full h-full object-cover object-center opacity-45 scale-[1.02]"
         />
         <div
@@ -744,9 +847,9 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
       <div
         className={`relative z-10 flex-1 min-h-0 grid ${
           mobileCompact
-            ? 'grid-cols-12 gap-1.5 p-1.5'
+            ? 'grid-cols-12 gap-1.5 p-1'
             : isCompactMode
-            ? 'grid-cols-1 lg:grid-cols-12 gap-2 p-2 sm:p-2.5'
+            ? 'grid-cols-1 lg:grid-cols-12 gap-1.5 p-1.5 sm:p-2'
             : 'grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 p-3 sm:p-5 lg:p-6'
         } items-stretch`}
       >
@@ -813,7 +916,7 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
                     mobileCompact
                       ? 'hidden'
                       : isCompactMode
-                      ? 'w-20 h-24 sm:w-24 sm:h-28'
+                      ? 'w-16 h-20 sm:w-20 sm:h-24'
                       : 'w-28 h-32 sm:w-36 sm:h-44'
                   }`}
                 >
@@ -985,9 +1088,9 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
           <div
             className={`relative flex-1 flex items-end justify-center overflow-hidden bg-gradient-to-b from-[#08152b] via-[#040c1d] to-[#02050d] ${
               mobileCompact
-                ? 'min-h-[112px]'
+                ? 'min-h-[88px]'
                 : isCompactMode
-                ? 'min-h-[145px] sm:min-h-[165px]'
+                ? 'min-h-[115px] sm:min-h-[130px]'
                 : 'min-h-[210px] sm:min-h-[250px]'
             }`}
           >
@@ -1068,9 +1171,9 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
               onError={() => setFailedAnchor(true)}
               className={`relative z-10 h-full w-auto object-contain object-bottom drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)] ${
                 mobileCompact
-                  ? 'max-h-[122px]'
+                  ? 'max-h-[96px]'
                   : isCompactMode
-                  ? 'max-h-[165px] sm:max-h-[195px]'
+                  ? 'max-h-[125px] sm:max-h-[145px]'
                   : 'max-h-[290px] sm:max-h-[340px]'
               } ${isSpeaking ? 'animate-anchor-speak' : 'animate-anchor-breathe'}`}
             />
@@ -1190,7 +1293,7 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
 
   if (compact) {
     return (
-      <div className="w-full h-full min-h-[320px] lg:min-h-0 rounded-2xl overflow-hidden border border-emerald-400/30 shadow-[0_18px_50px_rgba(0,0,0,0.7)] bg-[#030916]">
+      <div className="w-full h-full min-h-[245px] lg:min-h-0 rounded-2xl overflow-hidden border border-emerald-400/30 shadow-[0_18px_50px_rgba(0,0,0,0.7)] bg-[#030916]">
         {stageContent}
       </div>
     );
