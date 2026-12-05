@@ -10,6 +10,8 @@ interface TeamFlagProps {
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   shape?: 'circle' | 'rounded' | 'rect';
   alt?: string;
+  animateWave?: boolean;
+  waveDirection?: 'left' | 'right';
 }
 
 export const TeamFlag: React.FC<TeamFlagProps> = ({
@@ -19,7 +21,9 @@ export const TeamFlag: React.FC<TeamFlagProps> = ({
   className = '',
   size = 'md',
   shape = 'circle',
-  alt
+  alt,
+  animateWave = false,
+  waveDirection = 'left'
 }) => {
   const [errorCount, setErrorCount] = useState(0);
   const [loaded, setLoaded] = useState(false);
@@ -45,14 +49,22 @@ export const TeamFlag: React.FC<TeamFlagProps> = ({
   const upper = identifier.toUpperCase();
   const storedFlag = getStoredTeamFlag(teamName, teamCode);
 
-  // Determine size classes
-  const sizeClasses = {
-    xs: 'w-5 h-5 min-w-[20px]',
-    sm: 'w-7 h-7 min-w-[28px]',
-    md: 'w-10 h-10 min-w-[40px]',
-    lg: 'w-14 h-14 min-w-[56px]',
-    xl: 'w-16 h-16 min-w-[64px]'
-  };
+  // Determine size classes (wide flag aspect when waving as rect)
+  const sizeClasses = animateWave && shape === 'rect'
+    ? {
+        xs: 'w-7 h-5 min-w-[28px]',
+        sm: 'w-10 h-7 min-w-[40px]',
+        md: 'w-14 h-9 min-w-[56px]',
+        lg: 'w-16 h-11 min-w-[64px]',
+        xl: 'w-20 h-14 min-w-[80px]'
+      }
+    : {
+        xs: 'w-5 h-5 min-w-[20px]',
+        sm: 'w-7 h-7 min-w-[28px]',
+        md: 'w-10 h-10 min-w-[40px]',
+        lg: 'w-14 h-14 min-w-[56px]',
+        xl: 'w-16 h-16 min-w-[64px]'
+      };
 
   const shapeClasses = {
     circle: 'rounded-full overflow-hidden object-cover',
@@ -95,10 +107,15 @@ export const TeamFlag: React.FC<TeamFlagProps> = ({
 
   const currentSrc = getSourceUrl();
   const code = (teamCode || teamName || 'CR').slice(0, 3).toUpperCase();
+  const waveClass = animateWave
+    ? waveDirection === 'right'
+      ? 'animate-flag-wave-alt'
+      : 'animate-flag-wave'
+    : '';
 
   return (
     <div
-      className={`relative inline-flex items-center justify-center shrink-0 bg-slate-950 border border-slate-700/80 shadow-md ${sizeClasses[size]} ${shapeClasses[shape]} ${className}`}
+      className={`relative inline-flex items-center justify-center shrink-0 bg-slate-950 border border-slate-700/80 shadow-md ${sizeClasses[size]} ${shapeClasses[shape]} ${waveClass} ${className}`}
     >
       {!loaded && (
         <div className="absolute inset-0 flex items-center justify-center bg-slate-800 text-slate-300 font-bold font-mono text-[10px] animate-pulse">
@@ -120,6 +137,12 @@ export const TeamFlag: React.FC<TeamFlagProps> = ({
         }}
         loading="lazy"
       />
+      {animateWave && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/35 to-transparent animate-flag-sheen"
+        />
+      )}
     </div>
   );
 };

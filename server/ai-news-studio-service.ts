@@ -60,6 +60,10 @@ const DEFAULT_CONFIG: AiNewsStudioConfig = {
   sponsorAdCompanyName: '',
   sponsorAdVideoUrl: '',
   sponsorAdLinkUrl: '',
+  sponsorAdCaption: '',
+  sponsorAdAutoplay: false,
+  sponsorAdModestBranding: true,
+  sponsorAdRelZero: true,
   updatedAt: 0
 };
 
@@ -212,6 +216,29 @@ function sanitizeHttpUrl(raw: unknown): string {
     return trimmed.slice(0, 2000);
   }
   return '';
+}
+
+function sanitizeSponsorVideoInput(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  if (/<iframe\b/i.test(trimmed)) {
+    const match = trimmed.match(/<iframe\b[^>]*\bsrc\s*=\s*(['"])(.*?)\1/i);
+    if (match?.[2]) {
+      trimmed = match[2].trim();
+    }
+  }
+
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed) && trimmed.toLowerCase() !== 'videoseries') {
+    return `https://www.youtube.com/embed/${trimmed}`;
+  }
+
+  if (/^(?:PL|UU|FL|RD|OLAK5uy_)[a-zA-Z0-9_-]{10,}$/.test(trimmed)) {
+    return `https://www.youtube.com/playlist?list=${trimmed}`;
+  }
+
+  return sanitizeHttpUrl(trimmed);
 }
 
 interface ClassifiedGeminiError {
@@ -800,12 +827,28 @@ class AiNewsStudioService {
           : base.sponsorAdCompanyName || '',
       sponsorAdVideoUrl:
         typeof patch.sponsorAdVideoUrl === 'string'
-          ? sanitizeHttpUrl(patch.sponsorAdVideoUrl)
+          ? sanitizeSponsorVideoInput(patch.sponsorAdVideoUrl)
           : base.sponsorAdVideoUrl || '',
       sponsorAdLinkUrl:
         typeof patch.sponsorAdLinkUrl === 'string'
           ? sanitizeHttpUrl(patch.sponsorAdLinkUrl)
           : base.sponsorAdLinkUrl || '',
+      sponsorAdCaption:
+        typeof patch.sponsorAdCaption === 'string'
+          ? patch.sponsorAdCaption.trim().slice(0, 140)
+          : base.sponsorAdCaption || '',
+      sponsorAdAutoplay:
+        typeof patch.sponsorAdAutoplay === 'boolean'
+          ? patch.sponsorAdAutoplay
+          : base.sponsorAdAutoplay ?? false,
+      sponsorAdModestBranding:
+        typeof patch.sponsorAdModestBranding === 'boolean'
+          ? patch.sponsorAdModestBranding
+          : base.sponsorAdModestBranding ?? true,
+      sponsorAdRelZero:
+        typeof patch.sponsorAdRelZero === 'boolean'
+          ? patch.sponsorAdRelZero
+          : base.sponsorAdRelZero ?? true,
       updatedAt: Date.now()
     };
   }

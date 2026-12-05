@@ -643,6 +643,10 @@ export interface TvPlaylistItem {
   url: string;
   title: string;
   durationSec: number;
+  caption?: string;
+  autoplay?: boolean;
+  modestbranding?: boolean;
+  relZero?: boolean;
 }
 
 export interface TvScreenConfig {
@@ -985,6 +989,10 @@ export interface AiNewsStudioConfig {
   sponsorAdCompanyName?: string;
   sponsorAdVideoUrl?: string;
   sponsorAdLinkUrl?: string;
+  sponsorAdCaption?: string;
+  sponsorAdAutoplay?: boolean;
+  sponsorAdModestBranding?: boolean;
+  sponsorAdRelZero?: boolean;
   updatedAt: number;
 }
 

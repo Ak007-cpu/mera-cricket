@@ -594,7 +594,15 @@ class MonetizationService {
                   title: typeof item.title === 'string' ? item.title.trim().slice(0, 120) : '',
                   durationSec: Number.isFinite(Number(item.durationSec))
                     ? Math.max(3, Math.min(600, Math.round(Number(item.durationSec))))
-                    : 10
+                    : 10,
+                  ...(typeof item.caption === 'string' && item.caption.trim()
+                    ? { caption: item.caption.trim().slice(0, 140) }
+                    : {}),
+                  ...(typeof item.autoplay === 'boolean' ? { autoplay: item.autoplay } : {}),
+                  ...(typeof item.modestbranding === 'boolean'
+                    ? { modestbranding: item.modestbranding }
+                    : {}),
+                  ...(typeof item.relZero === 'boolean' ? { relZero: item.relZero } : {})
                 }))
             : []
         },

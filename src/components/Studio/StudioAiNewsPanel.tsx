@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Eye,
   EyeOff,
   ExternalLink,
@@ -22,7 +24,8 @@ import {
   Type as TypeIcon,
   Upload,
   UserCheck,
-  Volume2
+  Volume2,
+  Youtube
 } from 'lucide-react';
 import {
   AI_NEWS_CATEGORIES,
@@ -54,6 +57,7 @@ import {
   uploadAdminMedia
 } from '../../services/api';
 import { uploadTvVideoAsset } from '../../services/firebaseContentService';
+import { parseYouTubeTarget } from '../Common/HoldYouTubePlayer';
 
 const CHATBOT_BACKUP_PRESETS: Array<{
   id: ChatbotBackupPreset;
@@ -120,6 +124,7 @@ export const StudioAiNewsPanel: React.FC<StudioAiNewsPanelProps> = ({
   const [isUploadingSponsorVideo, setIsUploadingSponsorVideo] = useState(false);
   const [sponsorUploadProgress, setSponsorUploadProgress] = useState(0);
   const [sponsorUploadStatus, setSponsorUploadStatus] = useState('');
+  const [copiedSponsorEmbed, setCopiedSponsorEmbed] = useState(false);
   const [filterCategory, setFilterCategory] = useState<'All' | AiNewsEditorialCategory>('All');
   const [queueSearchQuery, setQueueSearchQuery] = useState('');
   const [busyBulletinId, setBusyBulletinId] = useState<string | null>(null);
@@ -491,15 +496,66 @@ export const StudioAiNewsPanel: React.FC<StudioAiNewsPanelProps> = ({
       sponsorAdEnabled: false,
       sponsorAdCompanyName: '',
       sponsorAdVideoUrl: '',
-      sponsorAdLinkUrl: ''
+      sponsorAdLinkUrl: '',
+      sponsorAdCaption: '',
+      sponsorAdAutoplay: false,
+      sponsorAdModestBranding: true,
+      sponsorAdRelZero: true
     };
     setDraft({ ...draft, ...patch });
     await handleSaveConfig(patch);
     onStatusMessage({
-      text: 'Sponsor video hata diya gaya — AI Studio par ab News chal rahi hai.',
+      text: 'Sponsor video hata diya gaya — Advertisement Screen par ab News chal rahi hai.',
       type: 'success'
     });
   };
+
+  const sponsorYtTarget = useMemo(
+    () => (draft?.sponsorAdVideoUrl ? parseYouTubeTarget(draft.sponsorAdVideoUrl) : null),
+    [draft?.sponsorAdVideoUrl]
+  );
+
+  const sponsorYoutubePreviewUrl = useMemo(() => {
+    if (!sponsorYtTarget || !draft) return '';
+    const autoplayFlag = draft.sponsorAdAutoplay ? '1' : '0';
+    const modestFlag = draft.sponsorAdModestBranding === false ? '0' : '1';
+    const relFlag = draft.sponsorAdRelZero === false ? '1' : '0';
+    if (sponsorYtTarget.kind === 'playlist' && sponsorYtTarget.playlistId) {
+      const base = sponsorYtTarget.videoId
+        ? `https://www.youtube.com/embed/${sponsorYtTarget.videoId}`
+        : 'https://www.youtube.com/embed/videoseries';
+      return `${base}?list=${encodeURIComponent(sponsorYtTarget.playlistId)}&autoplay=${autoplayFlag}&modestbranding=${modestFlag}&rel=${relFlag}&playsinline=1`;
+    }
+    if (sponsorYtTarget.videoId) {
+      return `https://www.youtube.com/embed/${sponsorYtTarget.videoId}?autoplay=${autoplayFlag}&modestbranding=${modestFlag}&rel=${relFlag}&playsinline=1`;
+    }
+    return '';
+  }, [
+    sponsorYtTarget,
+    draft?.sponsorAdAutoplay,
+    draft?.sponsorAdModestBranding,
+    draft?.sponsorAdRelZero
+  ]);
+
+  const generatedSponsorEmbedHtml = useMemo(() => {
+    const vid = sponsorYtTarget?.videoId || '[VIDEO_ID]';
+    const autoplayFlag = draft?.sponsorAdAutoplay ? '1' : '0';
+    const modestFlag = draft?.sponsorAdModestBranding === false ? '0' : '1';
+    const relFlag = draft?.sponsorAdRelZero === false ? '1' : '0';
+    const captionText = (draft?.sponsorAdCaption || '').trim() || 'Live Cricket Match Highlights';
+    const srcUrl =
+      sponsorYtTarget?.kind === 'playlist' && sponsorYtTarget.playlistId
+        ? `https://www.youtube.com/embed/${sponsorYtTarget.videoId || 'videoseries'}?list=${encodeURIComponent(sponsorYtTarget.playlistId)}&autoplay=${autoplayFlag}&modestbranding=${modestFlag}&rel=${relFlag}`
+        : `https://www.youtube.com/embed/${vid}?autoplay=${autoplayFlag}&modestbranding=${modestFlag}&rel=${relFlag}`;
+
+    return `<figure style="margin: 0 auto; max-width: 560px; width: 100%; font-family: system-ui, sans-serif;">\n  <div style="position: relative; width: 100%; padding-bottom: 56.25%; height: 0; overflow: hidden; border-radius: 12px; background: #000;">\n    <iframe width="560" height="315" src="${srcUrl}" title="${captionText.replace(/"/g, '&quot;')}" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0;"></iframe>\n  </div>\n  <figcaption style="margin-top: 8px; text-align: center; font-size: 14px; font-weight: 600; color: #e2e8f0;">${captionText}</figcaption>\n</figure>`;
+  }, [
+    sponsorYtTarget,
+    draft?.sponsorAdAutoplay,
+    draft?.sponsorAdModestBranding,
+    draft?.sponsorAdRelZero,
+    draft?.sponsorAdCaption
+  ]);
 
   const toggleCategory = (catId: AiNewsCategory) => {
     if (!draft) return;
@@ -871,7 +927,7 @@ export const StudioAiNewsPanel: React.FC<StudioAiNewsPanelProps> = ({
         </div>
       )}
 
-      {/* Company Sponsor Video Ad for AI Studio Screen */}
+      {/* Company Sponsor Video / YouTube Embed Ad for Advertisement Screen */}
       <div
         className={`rounded-2xl border p-4 sm:p-5 space-y-4 transition-colors ${
           draft.sponsorAdEnabled && (draft.sponsorAdVideoUrl || '').trim()
@@ -888,12 +944,12 @@ export const StudioAiNewsPanel: React.FC<StudioAiNewsPanelProps> = ({
                   : 'bg-slate-800 border-slate-700 text-slate-300'
               }`}
             >
-              <Film className="w-5 h-5" />
+              {sponsorYtTarget ? <Youtube className="w-5 h-5" /> : <Film className="w-5 h-5" />}
             </div>
             <div className="space-y-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-sm font-black text-white">
-                  Company Sponsor Video Ad (AI Studio Screen)
+                  Company Sponsor Video &amp; YouTube Embed (Advertisement Screen)
                 </span>
                 <span
                   className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
@@ -908,7 +964,7 @@ export const StudioAiNewsPanel: React.FC<StudioAiNewsPanelProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-300 leading-relaxed">
-                Kisi company ka ad chalana ho to uski video upload karein ya URL daalein aur Sponsor Ad ON karein — AI Studio screen par ad chalega. Jab Sponsor Ad OFF ho ya video na ho, automatically AI News chalegi.
+                Advertisement Screen par MP4/WebM video upload karein ya YouTube Video ID / Link / &lt;iframe&gt; embed code daalein (responsive 560×315, autoplay, modestbranding, rel=0 aur neeche caption ke saath). Sponsor OFF karne par wapas AI News chalegi.
               </p>
             </div>
           </div>
@@ -956,13 +1012,15 @@ export const StudioAiNewsPanel: React.FC<StudioAiNewsPanelProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-300">Sponsor Ad Video (Upload MP4/WebM or Paste Video URL)</label>
+              <label className="text-xs font-bold text-slate-300">
+                Video Upload (MP4/WebM) OR YouTube Video ID / Link / &lt;iframe&gt; Code
+              </label>
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <input
                   type="text"
                   value={draft.sponsorAdVideoUrl || ''}
                   onChange={(e) => setDraft({ ...draft, sponsorAdVideoUrl: e.target.value })}
-                  placeholder="https://.../company-ad.mp4 ya Upload button se video select karein"
+                  placeholder="YouTube Video ID (e.g. dQw4w9WgXcQ), YouTube URL, <iframe>, ya MP4 URL"
                   className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
                 />
                 <input
@@ -1001,6 +1059,94 @@ export const StudioAiNewsPanel: React.FC<StudioAiNewsPanelProps> = ({
               )}
             </div>
 
+            {/* Video Caption + YouTube Embed Options */}
+            <div className="rounded-xl bg-slate-950/75 border border-slate-800 p-3 space-y-3">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-bold text-slate-300">
+                    Caption Under Video (Optional)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft({ ...draft, sponsorAdCaption: 'Live Cricket Match Highlights' })
+                    }
+                    className="text-[10px] font-bold text-amber-300 hover:text-amber-200 underline underline-offset-2"
+                  >
+                    Use &ldquo;Live Cricket Match Highlights&rdquo;
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={draft.sponsorAdCaption || ''}
+                  onChange={(e) => setDraft({ ...draft, sponsorAdCaption: e.target.value })}
+                  placeholder="Live Cricket Match Highlights"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-white focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1.5">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.sponsorAdAutoplay)}
+                    onChange={(e) =>
+                      setDraft({ ...draft, sponsorAdAutoplay: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-amber-400"
+                  />
+                  <span>Autoplay ({draft.sponsorAdAutoplay ? 'autoplay=1' : 'autoplay=0'})</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1.5">
+                  <input
+                    type="checkbox"
+                    checked={draft.sponsorAdModestBranding !== false}
+                    onChange={(e) =>
+                      setDraft({ ...draft, sponsorAdModestBranding: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-amber-400"
+                  />
+                  <span>modestbranding={draft.sponsorAdModestBranding === false ? '0' : '1'}</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1.5">
+                  <input
+                    type="checkbox"
+                    checked={draft.sponsorAdRelZero !== false}
+                    onChange={(e) =>
+                      setDraft({ ...draft, sponsorAdRelZero: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-amber-400"
+                  />
+                  <span>rel={draft.sponsorAdRelZero === false ? '1' : '0'}</span>
+                </label>
+              </div>
+
+              <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-300">
+                    Responsive YouTube Embed Code (560×315)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(generatedSponsorEmbedHtml).catch(() => {});
+                      setCopiedSponsorEmbed(true);
+                      setTimeout(() => setCopiedSponsorEmbed(false), 2000);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10px] font-bold text-sky-200 inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    {copiedSponsorEmbed ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedSponsorEmbed ? 'Copied!' : 'Copy Embed Code'}</span>
+                  </button>
+                </div>
+                <pre className="w-full overflow-x-auto rounded-lg bg-slate-900 border border-slate-800 p-2 text-[10px] text-slate-300 font-mono leading-relaxed select-all">
+                  {generatedSponsorEmbedHtml}
+                </pre>
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
@@ -1026,26 +1172,47 @@ export const StudioAiNewsPanel: React.FC<StudioAiNewsPanelProps> = ({
             </div>
           </div>
 
-          <div className="lg:col-span-4">
-            <div className="rounded-xl overflow-hidden border border-slate-700 bg-black aspect-video flex items-center justify-center">
-              {(draft.sponsorAdVideoUrl || '').trim() ? (
-                <video
-                  key={draft.sponsorAdVideoUrl}
-                  src={
-                    draft.sponsorAdVideoUrl!.startsWith('/api/')
-                      ? buildApiUrl(draft.sponsorAdVideoUrl!)
-                      : draft.sponsorAdVideoUrl
-                  }
-                  controls
-                  muted
-                  playsInline
-                  className="w-full h-full object-contain bg-black"
-                />
-              ) : (
-                <div className="text-center p-4 space-y-1">
-                  <Film className="w-7 h-7 text-slate-600 mx-auto" />
-                  <div className="text-[11px] font-bold text-slate-400">No Sponsor Video Added</div>
-                  <div className="text-[10px] text-slate-500">AI Studio par abhi News chal rahi hai</div>
+          <div className="lg:col-span-4 space-y-2">
+            <div className="rounded-xl overflow-hidden border border-slate-700 bg-black flex flex-col">
+              <div className="aspect-video w-full flex items-center justify-center bg-black">
+                {sponsorYoutubePreviewUrl ? (
+                  <iframe
+                    key={sponsorYoutubePreviewUrl}
+                    width={560}
+                    height={315}
+                    src={sponsorYoutubePreviewUrl}
+                    title={(draft.sponsorAdCaption || '').trim() || 'YouTube Sponsor Preview'}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    allowFullScreen
+                    className="w-full h-full border-0 bg-black"
+                  />
+                ) : (draft.sponsorAdVideoUrl || '').trim() ? (
+                  <video
+                    key={draft.sponsorAdVideoUrl}
+                    src={
+                      draft.sponsorAdVideoUrl!.startsWith('/api/')
+                        ? buildApiUrl(draft.sponsorAdVideoUrl!)
+                        : draft.sponsorAdVideoUrl
+                    }
+                    controls
+                    muted
+                    playsInline
+                    className="w-full h-full object-contain bg-black"
+                  />
+                ) : (
+                  <div className="text-center p-4 space-y-1">
+                    <Film className="w-7 h-7 text-slate-600 mx-auto" />
+                    <div className="text-[11px] font-bold text-slate-400">No Video / YouTube ID Added</div>
+                    <div className="text-[10px] text-slate-500">Advertisement Screen par abhi News chal rahi hai</div>
+                  </div>
+                )}
+              </div>
+              {(draft.sponsorAdCaption || '').trim() && (
+                <div className="bg-slate-950 border-t border-slate-800 px-3 py-1.5 text-center">
+                  <p className="text-xs font-bold text-amber-100 truncate">
+                    {draft.sponsorAdCaption!.trim()}
+                  </p>
                 </div>
               )}
             </div>

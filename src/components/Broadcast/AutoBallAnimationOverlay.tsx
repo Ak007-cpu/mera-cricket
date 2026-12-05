@@ -5,12 +5,14 @@ interface AutoBallAnimationOverlayProps {
   event: ActiveAutoBallEvent | null;
   enabled: boolean;
   variant?: 'broadcast' | 'obs';
+  edgeFlashOnly?: boolean;
 }
 
 export const AutoBallAnimationOverlay: React.FC<AutoBallAnimationOverlayProps> = ({
   event,
   enabled,
-  variant = 'broadcast'
+  variant = 'broadcast',
+  edgeFlashOnly = false
 }) => {
   if (!enabled || !event) return null;
 
@@ -101,28 +103,30 @@ export const AutoBallAnimationOverlay: React.FC<AutoBallAnimationOverlayProps> =
         />
       )}
 
-      {/* Broadcast Ball Callout Banner */}
-      <div
-        key={`banner-${event.key}`}
-        className={`fixed top-12 sm:top-14 left-1/2 -translate-x-1/2 z-50 pointer-events-none w-[92vw] max-w-md sm:max-w-lg ${animClass}`}
-      >
-        <div className={`rounded-2xl border-2 px-4 py-3 sm:px-6 sm:py-3.5 text-center ${cardThemeClass}`}>
-          <div
-            className={`font-score font-black tracking-[0.18em] leading-none ${
-              isMajor ? 'text-3xl sm:text-5xl' : 'text-xl sm:text-3xl'
-            }`}
-          >
-            {event.headline}
-          </div>
-          {event.subline && (
+      {/* Broadcast Ball Callout Banner (skipped when LiveScoreAdvertisementBoard renders the HD celebration inside the right screen) */}
+      {!edgeFlashOnly && (
+        <div
+          key={`banner-${event.key}`}
+          className={`fixed top-12 sm:top-14 left-1/2 -translate-x-1/2 z-50 pointer-events-none w-[92vw] max-w-md sm:max-w-lg ${animClass}`}
+        >
+          <div className={`rounded-2xl border-2 px-4 py-3 sm:px-6 sm:py-3.5 text-center ${cardThemeClass}`}>
             <div
-              className={`mt-1.5 text-[11px] sm:text-xs font-bold uppercase tracking-wider truncate ${sublineClass}`}
+              className={`font-score font-black tracking-[0.18em] leading-none ${
+                isMajor ? 'text-3xl sm:text-5xl' : 'text-xl sm:text-3xl'
+              }`}
             >
-              {event.subline}
+              {event.headline}
             </div>
-          )}
+            {event.subline && (
+              <div
+                className={`mt-1.5 text-[11px] sm:text-xs font-bold uppercase tracking-wider truncate ${sublineClass}`}
+              >
+                {event.subline}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </>
   );
 };

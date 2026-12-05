@@ -222,6 +222,9 @@ interface HoldYouTubePlayerProps {
   fillContainer?: boolean;
   autoAdvanceOnEnd?: boolean;
   onVideoEnded?: () => void;
+  autoplay?: boolean;
+  modestBranding?: boolean;
+  relZero?: boolean;
 }
 
 function loadTargetIntoPlayer(player: any, target: YouTubeTarget) {
@@ -248,7 +251,10 @@ export const HoldYouTubePlayer: React.FC<HoldYouTubePlayerProps> = ({
   compact = false,
   fillContainer = false,
   autoAdvanceOnEnd = true,
-  onVideoEnded
+  onVideoEnded,
+  autoplay = true,
+  modestBranding = true,
+  relZero = true
 }) => {
   const targets = useMemo(
     () =>
@@ -266,9 +272,10 @@ export const HoldYouTubePlayer: React.FC<HoldYouTubePlayerProps> = ({
   const onFallbackRef = useRef(onFallback);
   const autoAdvanceRef = useRef(autoAdvanceOnEnd);
   const onVideoEndedRef = useRef(onVideoEnded);
+  const autoplayRef = useRef(autoplay);
 
   const [currentIdx, setCurrentIdx] = useState(0);
-  const [isMuted, setIsMuted] = useState(true);
+  const [isMuted, setIsMuted] = useState(autoplay);
   const [isReady, setIsReady] = useState(false);
   const [useDirectIframe, setUseDirectIframe] = useState(false);
 
@@ -276,10 +283,11 @@ export const HoldYouTubePlayer: React.FC<HoldYouTubePlayerProps> = ({
   onFallbackRef.current = onFallback;
   autoAdvanceRef.current = autoAdvanceOnEnd;
   onVideoEndedRef.current = onVideoEnded;
+  autoplayRef.current = autoplay;
 
-  const playlistKey = targets
+  const playlistKey = `${targets
     .map((t) => `${t.kind}:${t.videoId || ''}:${t.playlistId || ''}`)
-    .join(',');
+    .join(',')}|ap:${autoplay ? 1 : 0}|mb:${modestBranding ? 1 : 0}|rel:${relZero ? 0 : 1}`;
 
   useEffect(() => {
     if (targets.length === 0) {
@@ -291,7 +299,7 @@ export const HoldYouTubePlayer: React.FC<HoldYouTubePlayerProps> = ({
     currentIdxRef.current = 0;
     failedCountRef.current = 0;
     setCurrentIdx(0);
-    setIsMuted(true);
+    setIsMuted(autoplayRef.current);
     setIsReady(false);
     setUseDirectIframe(false);
 
@@ -315,12 +323,12 @@ export const HoldYouTubePlayer: React.FC<HoldYouTubePlayerProps> = ({
 
         const firstTarget = targets[0];
         const playerVars: Record<string, any> = {
-          autoplay: 1,
-          mute: 1,
+          autoplay: autoplay ? 1 : 0,
+          mute: autoplay ? 1 : 0,
           playsinline: 1,
           controls: fillContainer ? 1 : 0,
-          modestbranding: 1,
-          rel: 0,
+          modestbranding: modestBranding ? 1 : 0,
+          rel: relZero ? 0 : 1,
           iv_load_policy: 3,
           enablejsapi: 1,
           origin: typeof window !== 'undefined' ? window.location.origin : undefined
@@ -346,8 +354,10 @@ export const HoldYouTubePlayer: React.FC<HoldYouTubePlayerProps> = ({
               if (cancelled) return;
               setIsReady(true);
               try {
-                ev.target.mute();
-                ev.target.playVideo();
+                if (autoplayRef.current) {
+                  ev.target.mute();
+                  ev.target.playVideo();
+                }
               } catch {}
             },
             onStateChange: (ev: any) => {
@@ -493,16 +503,19 @@ export const HoldYouTubePlayer: React.FC<HoldYouTubePlayerProps> = ({
 
   const activeTarget = targets[currentIdx] || targets[0];
   const directIframeSrc = (() => {
-    const muteFlag = isMuted ? 1 : 0;
+    const muteFlag = autoplay && isMuted ? 1 : 0;
     const ctrlFlag = fillContainer ? 1 : 0;
+    const apFlag = autoplay ? 1 : 0;
+    const mbFlag = modestBranding ? 1 : 0;
+    const relFlag = relZero ? 0 : 1;
     if (activeTarget.kind === 'playlist' && activeTarget.playlistId) {
       const basePath = activeTarget.videoId
         ? `https://www.youtube.com/embed/${activeTarget.videoId}`
         : 'https://www.youtube.com/embed/videoseries';
-      return `${basePath}?list=${encodeURIComponent(activeTarget.playlistId)}&autoplay=1&mute=${muteFlag}&playsinline=1&controls=${ctrlFlag}&rel=0&modestbranding=1${loop ? '&loop=1' : ''}`;
+      return `${basePath}?list=${encodeURIComponent(activeTarget.playlistId)}&autoplay=${apFlag}&mute=${muteFlag}&playsinline=1&controls=${ctrlFlag}&rel=${relFlag}&modestbranding=${mbFlag}${loop ? '&loop=1' : ''}`;
     }
     const vid = activeTarget.videoId || '';
-    return `https://www.youtube.com/embed/${vid}?autoplay=1&mute=${muteFlag}&playsinline=1&controls=${ctrlFlag}&rel=0&modestbranding=1${loop ? `&loop=1&playlist=${vid}` : ''}`;
+    return `https://www.youtube.com/embed/${vid}?autoplay=${apFlag}&mute=${muteFlag}&playsinline=1&controls=${ctrlFlag}&rel=${relFlag}&modestbranding=${mbFlag}${loop ? `&loop=1&playlist=${vid}` : ''}`;
   })();
 
   return (

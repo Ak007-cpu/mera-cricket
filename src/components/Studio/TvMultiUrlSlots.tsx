@@ -109,9 +109,10 @@ export function normalizeSlotMediaInput(
 
   const cleanedInput = extractIframeSrcIfHtml(trimmed).trim();
 
-  // YouTube detection (supports videos, playlists, embed URLs, iframe snippets & mobile share text)
+  // YouTube detection (supports videos, playlists, Video IDs, embed URLs, iframe snippets & mobile share text)
   const looksLikeYouTube =
     /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(cleanedInput) ||
+    (/^[a-zA-Z0-9_-]{11}$/.test(cleanedInput) && cleanedInput.toLowerCase() !== 'videoseries') ||
     /^(?:PL|UU|FL|RD|OLAK5uy_)[a-zA-Z0-9_-]{10,}$/.test(cleanedInput) ||
     preferredType === 'youtube';
 

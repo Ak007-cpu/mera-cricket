@@ -23,6 +23,7 @@ import {
   fetchAiNewsStudioState,
   getAiNewsBulletinAudioUrl
 } from '../../services/api';
+import { parseYouTubeTarget } from '../Common/HoldYouTubePlayer';
 import { SiteFooter } from '../Common/SiteFooter';
 import studioBackdropImg from '../../assets/images/studio_newsroom_bg_1795595995886.jpg';
 import anchorMaleImg from '../../assets/images/anchor_male_pk_1795595980240.jpg';
@@ -72,6 +73,10 @@ const DEFAULT_STUDIO_CONFIG: AiNewsStudioConfig = {
   sponsorAdCompanyName: '',
   sponsorAdVideoUrl: '',
   sponsorAdLinkUrl: '',
+  sponsorAdCaption: '',
+  sponsorAdAutoplay: false,
+  sponsorAdModestBranding: true,
+  sponsorAdRelZero: true,
   updatedAt: 0
 };
 
@@ -202,6 +207,34 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
   }, []);
 
   const config = studioState?.config || DEFAULT_STUDIO_CONFIG;
+  const sponsorYtTarget = useMemo(
+    () => (config.sponsorAdVideoUrl ? parseYouTubeTarget(config.sponsorAdVideoUrl) : null),
+    [config.sponsorAdVideoUrl]
+  );
+  const sponsorYoutubeEmbedUrl = useMemo(() => {
+    if (!sponsorYtTarget) return '';
+    const autoplayFlag = config.sponsorAdAutoplay ? '1' : '0';
+    const modestFlag = config.sponsorAdModestBranding === false ? '0' : '1';
+    const relFlag = config.sponsorAdRelZero === false ? '1' : '0';
+    const muteQuery = config.sponsorAdAutoplay && isSponsorMuted ? '&mute=1' : '';
+    if (sponsorYtTarget.kind === 'playlist' && sponsorYtTarget.playlistId) {
+      const base = sponsorYtTarget.videoId
+        ? `https://www.youtube.com/embed/${sponsorYtTarget.videoId}`
+        : 'https://www.youtube.com/embed/videoseries';
+      return `${base}?list=${encodeURIComponent(sponsorYtTarget.playlistId)}&autoplay=${autoplayFlag}&modestbranding=${modestFlag}&rel=${relFlag}&playsinline=1${muteQuery}`;
+    }
+    if (sponsorYtTarget.videoId) {
+      return `https://www.youtube.com/embed/${sponsorYtTarget.videoId}?autoplay=${autoplayFlag}&modestbranding=${modestFlag}&rel=${relFlag}&playsinline=1${muteQuery}`;
+    }
+    return '';
+  }, [
+    sponsorYtTarget,
+    config.sponsorAdAutoplay,
+    config.sponsorAdModestBranding,
+    config.sponsorAdRelZero,
+    isSponsorMuted
+  ]);
+
   const resolvedSponsorVideoUrl = config.sponsorAdVideoUrl
     ? resolveAssetUrl(config.sponsorAdVideoUrl)
     : '';
@@ -209,7 +242,7 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
     ? resolveAssetUrl(config.sponsorAdLinkUrl)
     : '';
   const isSponsorAdMode = Boolean(
-    config.sponsorAdEnabled && resolvedSponsorVideoUrl && !sponsorVideoError
+    config.sponsorAdEnabled && (sponsorYoutubeEmbedUrl || resolvedSponsorVideoUrl) && !sponsorVideoError
   );
 
   const rawBulletins = studioState?.bulletins || [];
@@ -613,23 +646,25 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
               <ExternalLink className="w-2.5 h-2.5" />
             </a>
           )}
-          <button
-            type="button"
-            onClick={() => setIsSponsorMuted((m) => !m)}
-            aria-label={isSponsorMuted ? 'Unmute sponsor video' : 'Mute sponsor video'}
-            className={`px-2 py-0.5 rounded-md border text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
-              isSponsorMuted
-                ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 hover:bg-sky-500/30'
-                : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30'
-            }`}
-          >
-            {isSponsorMuted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
-            <span>{isSponsorMuted ? 'Sound' : 'Sound ON'}</span>
-          </button>
+          {(!sponsorYoutubeEmbedUrl || config.sponsorAdAutoplay) && (
+            <button
+              type="button"
+              onClick={() => setIsSponsorMuted((m) => !m)}
+              aria-label={isSponsorMuted ? 'Unmute sponsor video' : 'Mute sponsor video'}
+              className={`px-2 py-0.5 rounded-md border text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                isSponsorMuted
+                  ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 hover:bg-sky-500/30'
+                  : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30'
+              }`}
+            >
+              {isSponsorMuted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+              <span>{isSponsorMuted ? 'Sound' : 'Sound ON'}</span>
+            </button>
+          )}
         </div>
       </header>
 
-      {/* Sponsor Video Player */}
+      {/* Sponsor Video / YouTube Embed Player */}
       <div
         className={`relative flex-1 min-h-0 w-full bg-black flex items-center justify-center overflow-hidden ${
           mobileCompact
@@ -639,17 +674,43 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
             : 'flex-1'
         }`}
       >
-        <video
-          key={resolvedSponsorVideoUrl}
-          src={resolvedSponsorVideoUrl}
-          autoPlay
-          loop
-          muted={isSponsorMuted}
-          playsInline
-          onError={() => setSponsorVideoError(true)}
-          className="w-full h-full object-contain bg-black"
-        />
+        {sponsorYoutubeEmbedUrl ? (
+          <iframe
+            key={sponsorYoutubeEmbedUrl}
+            width={560}
+            height={315}
+            src={sponsorYoutubeEmbedUrl}
+            title={config.sponsorAdCaption?.trim() || config.sponsorAdCompanyName?.trim() || 'Advertisement Video'}
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            referrerPolicy="strict-origin-when-cross-origin"
+            allowFullScreen
+            className="w-full h-full border-0 bg-black"
+          />
+        ) : (
+          <video
+            key={resolvedSponsorVideoUrl}
+            src={resolvedSponsorVideoUrl}
+            autoPlay
+            loop
+            muted={isSponsorMuted}
+            playsInline
+            onError={() => setSponsorVideoError(true)}
+            className="w-full h-full object-contain bg-black"
+          />
+        )}
       </div>
+
+      {config.sponsorAdCaption?.trim() && (
+        <div className="relative z-20 bg-slate-950/95 border-t border-amber-400/25 px-3 py-1.5 text-center shrink-0">
+          <p
+            className={`font-bold text-amber-100 truncate ${
+              mobileCompact ? 'text-[10px]' : isCompactMode ? 'text-xs' : 'text-xs sm:text-sm'
+            }`}
+          >
+            {config.sponsorAdCaption.trim()}
+          </p>
+        </div>
+      )}
     </div>
   );
 

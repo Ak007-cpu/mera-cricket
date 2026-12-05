@@ -755,6 +755,9 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
                           onFallback={handleCurrentItemError}
                           fillContainer
                           compact={isMobile}
+                          autoplay={currentItem.autoplay ?? true}
+                          modestBranding={currentItem.modestbranding ?? true}
+                          relZero={currentItem.relZero ?? true}
                         />
                       </div>
                     );
@@ -805,6 +808,15 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
             />
           )}
         </div>
+
+        {/* Optional Video Caption Underneath (e.g. Live Cricket Match Highlights) */}
+        {showingAd && currentItem?.caption?.trim() && (
+          <div className="mt-1.5 px-3 py-1.5 rounded-xl bg-slate-950/90 border border-white/10 text-center">
+            <p className="text-xs sm:text-sm font-bold text-amber-100 truncate">
+              {currentItem.caption.trim()}
+            </p>
+          </div>
+        )}
 
         {/* Bottom TV Bezel Indicator, Channel Quick-Switch & Optional Sponsor Row */}
         <div className="mt-1.5 px-2 flex items-center justify-between gap-2 min-h-[18px]">

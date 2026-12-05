@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MediaLibraryItem, TvPlaylistItem, TvPlaylistMediaType, TvScreenConfig } from '../../types/cricket';
 import { uploadImageAsset, uploadTvVideoAsset } from '../../services/firebaseContentService';
 import { useContent } from '../../context/ContentContext';
@@ -182,6 +182,7 @@ function validateAndNormalizeMediaInput(
   const cleanedYoutube = extractIframeSrcIfHtml(trimmed).trim();
   const looksLikeYouTube =
     /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(cleanedYoutube) ||
+    (/^[a-zA-Z0-9_-]{11}$/.test(cleanedYoutube) && cleanedYoutube.toLowerCase() !== 'videoseries') ||
     /^(?:PL|UU|FL|RD|OLAK5uy_)[a-zA-Z0-9_-]{10,}$/.test(cleanedYoutube) ||
     selectedType === 'youtube';
 
@@ -285,6 +286,11 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
   const [newsCopied, setNewsCopied] = useState(false);
   const [newsTitleInput, setNewsTitleInput] = useState('Live Cricket Sports News');
   const [newsDurationInput, setNewsDurationInput] = useState<number>(45);
+  const [ytCaptionInput, setYtCaptionInput] = useState('Live Cricket Match Highlights');
+  const [ytAutoplayInput, setYtAutoplayInput] = useState(false);
+  const [ytModestBrandingInput, setYtModestBrandingInput] = useState(true);
+  const [ytRelZeroInput, setYtRelZeroInput] = useState(true);
+  const [copiedBariEmbed, setCopiedBariEmbed] = useState(false);
 
   const tvUploadQueueRef = useRef<TvUploadQueueItem[]>(tvUploadQueue);
   tvUploadQueueRef.current = tvUploadQueue;
@@ -977,7 +983,15 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
       title:
         titleInput.trim().slice(0, 120) ||
         `${validated.mediaType === 'video' ? 'Recorded Video' : validated.mediaType.toUpperCase()} ${currentPlaylist.length + 1}`,
-      durationSec: clampedDur
+      durationSec: clampedDur,
+      ...(validated.mediaType === 'youtube'
+        ? {
+            ...(ytCaptionInput.trim() ? { caption: ytCaptionInput.trim().slice(0, 140) } : {}),
+            autoplay: ytAutoplayInput,
+            modestbranding: ytModestBrandingInput,
+            relZero: ytRelZeroInput
+          }
+        : {})
     };
     const nextPlaylist = [...currentPlaylist, newItem];
 
@@ -989,7 +1003,7 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
         playNowItemId: newItem.id,
         playNowNonce: Date.now()
       },
-      'Recorded Media / Video Broadcast TV Screen par save aur play ho gaya!',
+      'Media / YouTube Video Broadcast Bari Screen par save aur play ho gaya!',
       'Playing & Saved'
     );
 
@@ -999,6 +1013,42 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
       setDurationInput(15);
     }
   };
+
+  const ytPreviewTarget = useMemo(
+    () => (activeTab === 'youtube' && urlInput.trim() ? parseYouTubeTarget(urlInput) : null),
+    [activeTab, urlInput]
+  );
+
+  const ytPreviewSrc = useMemo(() => {
+    if (!ytPreviewTarget) return '';
+    const apFlag = ytAutoplayInput ? '1' : '0';
+    const mbFlag = ytModestBrandingInput ? '1' : '0';
+    const relFlag = ytRelZeroInput ? '0' : '1';
+    if (ytPreviewTarget.kind === 'playlist' && ytPreviewTarget.playlistId) {
+      const base = ytPreviewTarget.videoId
+        ? `https://www.youtube.com/embed/${ytPreviewTarget.videoId}`
+        : 'https://www.youtube.com/embed/videoseries';
+      return `${base}?list=${encodeURIComponent(ytPreviewTarget.playlistId)}&autoplay=${apFlag}&modestbranding=${mbFlag}&rel=${relFlag}&playsinline=1`;
+    }
+    if (ytPreviewTarget.videoId) {
+      return `https://www.youtube.com/embed/${ytPreviewTarget.videoId}?autoplay=${apFlag}&modestbranding=${mbFlag}&rel=${relFlag}&playsinline=1`;
+    }
+    return '';
+  }, [ytPreviewTarget, ytAutoplayInput, ytModestBrandingInput, ytRelZeroInput]);
+
+  const generatedBariEmbedHtml = useMemo(() => {
+    const vid = ytPreviewTarget?.videoId || '[VIDEO_ID]';
+    const apFlag = ytAutoplayInput ? '1' : '0';
+    const mbFlag = ytModestBrandingInput ? '1' : '0';
+    const relFlag = ytRelZeroInput ? '0' : '1';
+    const captionText = ytCaptionInput.trim() || 'Live Cricket Match Highlights';
+    const srcUrl =
+      ytPreviewTarget?.kind === 'playlist' && ytPreviewTarget.playlistId
+        ? `https://www.youtube.com/embed/${ytPreviewTarget.videoId || 'videoseries'}?list=${encodeURIComponent(ytPreviewTarget.playlistId)}&autoplay=${apFlag}&modestbranding=${mbFlag}&rel=${relFlag}`
+        : `https://www.youtube.com/embed/${vid}?autoplay=${apFlag}&modestbranding=${mbFlag}&rel=${relFlag}`;
+
+    return `<figure style="margin: 0 auto; max-width: 560px; width: 100%; font-family: system-ui, sans-serif;">\n  <div style="position: relative; width: 100%; padding-bottom: 56.25%; height: 0; overflow: hidden; border-radius: 12px; background: #000;">\n    <iframe width="560" height="315" src="${srcUrl}" title="${captionText.replace(/"/g, '&quot;')}" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0;"></iframe>\n  </div>\n  <figcaption style="margin-top: 8px; text-align: center; font-size: 14px; font-weight: 600; color: #e2e8f0;">${captionText}</figcaption>\n</figure>`;
+  }, [ytPreviewTarget, ytAutoplayInput, ytModestBrandingInput, ytRelZeroInput, ytCaptionInput]);
 
   const liveNewsChannelUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/?view=news-tv` : '/?view=news-tv';
@@ -1819,7 +1869,7 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
                 type="text"
                 placeholder={
                   activeTab === 'youtube'
-                    ? 'https://youtube.com/watch?v=... , youtu.be/... ya /shorts/...'
+                    ? 'YouTube Link, Video ID (11 chars), Playlist URL, ya <iframe> embed dalein'
                     : activeTab === 'embed'
                     ? 'https://... live stream player ya channel embed URL dalein'
                     : 'https://... ya upload button dabayein'
@@ -1870,8 +1920,143 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
                 className="w-full px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5 disabled:opacity-40"
               >
                 <Plus className="w-4 h-4" />
-                <span>{isSaving ? 'Saving...' : 'Add to Standby'}</span>
+                <span>
+                  {isSaving
+                    ? 'Saving...'
+                    : activeTab === 'youtube'
+                    ? 'Play on Bari Screen'
+                    : 'Add to Standby'}
+                </span>
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* Responsive YouTube Embed Settings & Caption for Bari Screen */}
+        {activeTab === 'youtube' && (
+          <div className="rounded-xl bg-slate-950/85 border border-rose-500/35 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-black text-rose-200 uppercase tracking-wider">
+                <Youtube className="w-4 h-4 text-rose-400" />
+                <span>YouTube Responsive Embed &amp; Caption (Bari Screen • 560×315)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setYtCaptionInput('Live Cricket Match Highlights')}
+                className="text-[11px] font-bold text-amber-300 hover:text-amber-200 underline underline-offset-2"
+              >
+                Use &ldquo;Live Cricket Match Highlights&rdquo;
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              <div className="lg:col-span-7 space-y-3">
+                <div>
+                  <label className="text-xs font-semibold text-slate-300 block mb-1">
+                    Video Caption (Neeche Show Hoga)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={ytCaptionInput}
+                    onChange={(e) => setYtCaptionInput(e.target.value)}
+                    placeholder="Live Cricket Match Highlights (ya khali chhorein)"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-white focus:outline-none focus:border-rose-400"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5">
+                    <input
+                      type="checkbox"
+                      checked={ytAutoplayInput}
+                      onChange={(e) => setYtAutoplayInput(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-rose-500"
+                    />
+                    <span>Autoplay ({ytAutoplayInput ? 'autoplay=1' : 'autoplay=0'})</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5">
+                    <input
+                      type="checkbox"
+                      checked={ytModestBrandingInput}
+                      onChange={(e) => setYtModestBrandingInput(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-rose-500"
+                    />
+                    <span>modestbranding={ytModestBrandingInput ? '1' : '0'}</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5">
+                    <input
+                      type="checkbox"
+                      checked={ytRelZeroInput}
+                      onChange={(e) => setYtRelZeroInput(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-rose-500"
+                    />
+                    <span>rel={ytRelZeroInput ? '0' : '1'}</span>
+                  </label>
+                </div>
+
+                <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-300">
+                      Responsive Embed Code (560×315)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(generatedBariEmbedHtml).catch(() => {});
+                        setCopiedBariEmbed(true);
+                        setTimeout(() => setCopiedBariEmbed(false), 2000);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10px] font-bold text-sky-200 inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      {copiedBariEmbed ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedBariEmbed ? 'Copied!' : 'Copy Embed Code'}</span>
+                    </button>
+                  </div>
+                  <pre className="w-full overflow-x-auto rounded-lg bg-slate-900 border border-slate-800 p-2 text-[10px] text-slate-300 font-mono leading-relaxed select-all">
+                    {generatedBariEmbedHtml}
+                  </pre>
+                </div>
+              </div>
+
+              <div className="lg:col-span-5">
+                <div className="rounded-xl overflow-hidden border border-slate-700 bg-black flex flex-col">
+                  <div className="aspect-video w-full flex items-center justify-center bg-black">
+                    {ytPreviewSrc ? (
+                      <iframe
+                        key={ytPreviewSrc}
+                        width={560}
+                        height={315}
+                        src={ytPreviewSrc}
+                        title={ytCaptionInput.trim() || 'YouTube Bari Screen Preview'}
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                        referrerPolicy="strict-origin-when-cross-origin"
+                        allowFullScreen
+                        className="w-full h-full border-0 bg-black"
+                      />
+                    ) : (
+                      <div className="text-center p-4 space-y-1">
+                        <Youtube className="w-7 h-7 text-rose-500/70 mx-auto" />
+                        <div className="text-[11px] font-bold text-slate-300">
+                          Upar YouTube Video ID ya Link Dalein
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          Preview aur Play on Bari Screen button yahan se chalega
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  {ytCaptionInput.trim() && (
+                    <div className="bg-slate-950 border-t border-slate-800 px-3 py-1.5 text-center">
+                      <p className="text-xs font-bold text-amber-100 truncate">
+                        {ytCaptionInput.trim()}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -2336,6 +2521,22 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
                               <div className="text-[11px] text-slate-400 truncate max-w-md">
                                 {item.url}
                               </div>
+                              {(item.caption || item.mediaType === 'youtube') && (
+                                <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px]">
+                                  {item.caption && (
+                                    <span className="text-amber-300 font-semibold truncate max-w-xs">
+                                      Caption: {item.caption}
+                                    </span>
+                                  )}
+                                  {item.mediaType === 'youtube' && (
+                                    <span className="text-slate-400 font-mono">
+                                      autoplay={item.autoplay === false ? '0' : '1'} • modestbranding=
+                                      {item.modestbranding === false ? '0' : '1'} • rel=
+                                      {item.relZero === false ? '1' : '0'}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           </div>
 

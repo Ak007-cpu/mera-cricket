@@ -308,7 +308,7 @@ export const ScrollingNewsTicker: React.FC<ScrollingNewsTickerProps> = ({
   return (
     <section
       aria-label="Scrolling Breaking News Ticker"
-      className="max-w-[1440px] mx-auto w-full shrink-0"
+      className="max-w-[1520px] mx-auto w-full shrink-0"
     >
       <div
         className={`h-10 flex items-center overflow-hidden rounded-xl bg-white dark:bg-[#071127]/95 backdrop-blur-md border shadow-sm dark:shadow-lg ${
