@@ -177,11 +177,11 @@ export const AppDownloadButton: React.FC<AppDownloadButtonProps> = ({
           </div>
 
           {!hasApkLink && !isInstallable && (
-            <div className="rounded-xl bg-slate-100 dark:bg-slate-900/90 border border-slate-300 dark:border-slate-800 p-3.5 text-xs text-slate-700 dark:text-slate-300 space-y-1.5 leading-relaxed">
+            <div className="rounded-xl bg-slate-100 dark:bg-slate-900/90 border border-slate-300 dark:border-slate-800 p-3.5 text-xs text-slate-700 dark:text-slate-300 space-y-2 leading-relaxed">
               {isIOS ? (
                 <>
                   <div className="font-bold text-slate-950 dark:text-white flex items-center gap-1.5">
-                    <Share className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" /> iPhone / iPad par Install karne ka tarika:
+                    <Share className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" /> iPhone / iPad par App Install karein:
                   </div>
                   <p>
                     Safari browser mein neeche <strong>Share</strong> icon dabaye aur{' '}
@@ -191,12 +191,15 @@ export const AppDownloadButton: React.FC<AppDownloadButtonProps> = ({
               ) : (
                 <>
                   <div className="font-bold text-slate-950 dark:text-white flex items-center gap-1.5">
-                    <Smartphone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Phone par App Install karne ka tarika:
+                    <Smartphone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Android App Install &amp; APK Setup:
                   </div>
                   <p>
                     Chrome browser ke top-right <strong>Menu (⋮)</strong> par click karein aur{' '}
                     <strong className="text-emerald-700 dark:text-emerald-300">&ldquo;Install app&rdquo;</strong> ya{' '}
                     <strong className="text-emerald-700 dark:text-emerald-300">&ldquo;Add to Home screen&rdquo;</strong> dabayein.
+                  </p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400 pt-1 border-t border-slate-200 dark:border-slate-800">
+                    Direct <strong>.APK</strong> file dene ke liye Admin Panel &rarr; App Download mein apni built APK upload ya link karein.
                   </p>
                 </>
               )}
@@ -223,11 +226,11 @@ export const AppDownloadButton: React.FC<AppDownloadButtonProps> = ({
             rel={isInsideIframe ? 'noopener noreferrer' : undefined}
             download={downloadFilename}
             onClick={() => trackDownloadIntent('apk_download')}
-            title={`Download ${siteName} Android App${version ? ` v${version}` : ''}`}
+            title={`Download ${siteName} Android APK${version ? ` v${version}` : ''}`}
             className={`min-h-[34px] px-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 active:scale-95 border border-emerald-200/80 text-slate-950 font-sans font-black text-[10px] sm:text-[11px] flex items-center gap-1 shadow-[0_0_12px_rgba(16,185,129,0.35)] transition shrink-0 ${className}`}
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
-            <span>Get App</span>
+            <span>APK</span>
           </a>
           {renderModal()}
         </>
@@ -239,7 +242,7 @@ export const AppDownloadButton: React.FC<AppDownloadButtonProps> = ({
         <button
           type="button"
           onClick={handlePrimaryClick}
-          title={`Download / Install ${siteName} App`}
+          title={`Install / Download ${siteName} App & APK`}
           className={`min-h-[34px] px-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 active:scale-95 border border-emerald-200/80 text-slate-950 font-sans font-black text-[10px] sm:text-[11px] flex items-center gap-1 shadow-[0_0_12px_rgba(16,185,129,0.35)] transition shrink-0 ${className}`}
         >
           {justInstalled || isInstalled ? (
@@ -247,7 +250,7 @@ export const AppDownloadButton: React.FC<AppDownloadButtonProps> = ({
           ) : (
             <Download className="w-3.5 h-3.5 shrink-0" />
           )}
-          <span>{justInstalled || isInstalled ? 'Installed' : 'Get App'}</span>
+          <span>{justInstalled || isInstalled ? 'Installed' : 'App / APK'}</span>
         </button>
         {renderModal()}
       </>
@@ -264,11 +267,11 @@ export const AppDownloadButton: React.FC<AppDownloadButtonProps> = ({
             rel={isInsideIframe ? 'noopener noreferrer' : undefined}
             download={downloadFilename}
             onClick={() => trackDownloadIntent('apk_download')}
-            title={`Download ${siteName} Android App${version ? ` v${version}` : ''}`}
+            title={`Download ${siteName} Android APK${version ? ` v${version}` : ''}`}
             className={`inline-flex items-center gap-1.5 font-sans text-xs sm:text-sm font-black text-slate-950 bg-emerald-400 hover:bg-emerald-300 px-3 py-1.5 rounded-lg border border-emerald-200/80 shadow-[0_0_16px_rgba(16,185,129,0.35)] transition-all shrink-0 ${className}`}
           >
             <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span>Download App</span>
+            <span>Download APK</span>
             {version && (
               <span className="hidden md:inline font-score text-[10px] bg-slate-950/15 px-1.5 py-0.5 rounded">
                 v{version}
@@ -285,7 +288,7 @@ export const AppDownloadButton: React.FC<AppDownloadButtonProps> = ({
         <button
           type="button"
           onClick={handlePrimaryClick}
-          title={`Download / Install ${siteName} App`}
+          title={`Install / Download ${siteName} App`}
           className={`inline-flex items-center gap-1.5 font-sans text-xs sm:text-sm font-black text-slate-950 bg-emerald-400 hover:bg-emerald-300 px-3 py-1.5 rounded-lg border border-emerald-200/80 shadow-[0_0_16px_rgba(16,185,129,0.35)] transition-all shrink-0 ${className}`}
         >
           {justInstalled || isInstalled ? (
@@ -293,7 +296,7 @@ export const AppDownloadButton: React.FC<AppDownloadButtonProps> = ({
           ) : (
             <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           )}
-          <span>{justInstalled || isInstalled ? 'App Installed' : 'Download App'}</span>
+          <span>{justInstalled || isInstalled ? 'App Installed' : isInstallable ? 'Install App' : 'Download App'}</span>
         </button>
         {renderModal()}
       </>

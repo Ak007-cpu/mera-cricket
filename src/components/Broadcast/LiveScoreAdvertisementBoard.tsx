@@ -100,7 +100,7 @@ export const LiveScoreAdvertisementBoard: React.FC<LiveScoreAdvertisementBoardPr
       : '';
 
   return (
-    <div className="relative w-full h-full min-h-[455px] rounded-2xl overflow-hidden border-2 border-cyan-400/50 dark:border-cyan-400/45 bg-[#040b1d] text-white shadow-[0_18px_50px_rgba(2,6,23,0.72)] flex flex-col justify-between select-none">
+    <div className="relative w-full h-full min-h-[405px] rounded-2xl overflow-hidden border-2 border-cyan-400/50 dark:border-cyan-400/45 bg-[#040b1d] text-white shadow-[0_18px_50px_rgba(2,6,23,0.72)] flex flex-col justify-between select-none">
       {/* Rich Stadium Broadcast Ambient Backdrop */}
       <div
         aria-hidden="true"
@@ -146,33 +146,31 @@ export const LiveScoreAdvertisementBoard: React.FC<LiveScoreAdvertisementBoardPr
 
       {/* Main Content Stage inside Advertisement Screen */}
       <div className="relative z-10 flex-1 flex flex-col justify-between px-2.5 py-2 gap-2 min-h-0">
-        {/* 1. Teams Header With Animated Waving Flags */}
-        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-xl bg-white/[0.045] border border-white/10 px-2.5 py-1.5">
+        {/* 1. Teams Header With Automatic Waving Stadium Flags */}
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-xl bg-white/[0.045] border border-white/10 px-3 py-2">
           {/* Batting Team + Waving Flag */}
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="relative shrink-0 p-0.5 rounded-lg bg-gradient-to-br from-emerald-400/40 via-amber-400/30 to-sky-400/40 shadow-lg">
-              <TeamFlag
-                teamName={battingTeam.name}
-                teamCode={batCode}
-                logoUrl={battingTeam.logoUrl}
-                size="sm"
-                shape="rect"
-                animateWave={animationsEnabled}
-                waveDirection="left"
-                className="border border-white/30"
-              />
-            </div>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <TeamFlag
+              key={`bat-flag-${batCode}-${battingTeam.name}`}
+              teamName={battingTeam.name}
+              teamCode={batCode}
+              logoUrl={battingTeam.logoUrl}
+              size="md"
+              shape="rect"
+              animateWave
+              waveDirection="left"
+            />
             <div className="min-w-0">
               <div className="flex items-center gap-1">
-                <span className="font-score text-[9px] font-black uppercase tracking-wider text-emerald-300">
+                <span className="font-score text-[10px] font-black uppercase tracking-wider text-emerald-300">
                   BAT
                 </span>
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
               </div>
-              <div className="font-cricket font-black text-sm text-white truncate leading-tight">
+              <div className="font-cricket font-black text-sm sm:text-base text-white truncate leading-tight">
                 {batCode}
               </div>
-              <div className="text-[10px] text-slate-300 truncate">{battingTeam.name}</div>
+              <div className="text-[11px] text-slate-300 truncate">{battingTeam.name}</div>
             </div>
           </div>
 
@@ -186,30 +184,28 @@ export const LiveScoreAdvertisementBoard: React.FC<LiveScoreAdvertisementBoardPr
           </div>
 
           {/* Bowling Team + Waving Flag */}
-          <div className="flex items-center justify-end gap-2 min-w-0 text-right">
+          <div className="flex items-center justify-end gap-2.5 min-w-0 text-right">
             <div className="min-w-0">
-              <div className="font-score text-[9px] font-bold uppercase tracking-wider text-sky-300">
+              <div className="font-score text-[10px] font-bold uppercase tracking-wider text-sky-300">
                 BOWL
               </div>
-              <div className="font-cricket font-black text-sm text-white truncate leading-tight">
+              <div className="font-cricket font-black text-sm sm:text-base text-white truncate leading-tight">
                 {bowlCode}
               </div>
-              <div className="font-score text-[10px] font-semibold text-slate-300 truncate tabular-nums">
+              <div className="font-score text-[11px] font-semibold text-slate-300 truncate tabular-nums">
                 {bowlScoreText}
               </div>
             </div>
-            <div className="relative shrink-0 p-0.5 rounded-lg bg-gradient-to-br from-sky-400/35 via-indigo-400/30 to-rose-400/35 shadow-lg">
-              <TeamFlag
-                teamName={bowlingTeam.name}
-                teamCode={bowlCode}
-                logoUrl={bowlingTeam.logoUrl}
-                size="sm"
-                shape="rect"
-                animateWave={animationsEnabled}
-                waveDirection="right"
-                className="border border-white/30"
-              />
-            </div>
+            <TeamFlag
+              key={`bowl-flag-${bowlCode}-${bowlingTeam.name}`}
+              teamName={bowlingTeam.name}
+              teamCode={bowlCode}
+              logoUrl={bowlingTeam.logoUrl}
+              size="md"
+              shape="rect"
+              animateWave
+              waveDirection="right"
+            />
           </div>
         </div>
 

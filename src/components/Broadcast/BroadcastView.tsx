@@ -1013,7 +1013,7 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
             </div>
           </header>
         )}
-        <div className="relative z-10 flex-1 flex items-center justify-center py-3">
+        <div className="relative z-10 flex-1 flex flex-col justify-center py-1.5 gap-2">
           {tvFullScreenTakeover ? (
             <TvScreenView
               tvScreen={tvScreen}
@@ -1023,7 +1023,7 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
               onVideoPlaybackError={checkBroadcastVideoStatus}
             />
           ) : (
-            <div className="w-full max-w-[1520px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch lg:items-center">
+            <div className="w-full max-w-[1520px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch lg:items-center">
               <div className="lg:col-span-7 flex">
                 <div className="w-full bg-white/95 dark:bg-[#0a1329]/90 backdrop-blur-md border border-slate-300 dark:border-slate-700/80 rounded-2xl p-1.5 shadow-md dark:shadow-xl flex flex-col">
                   <TvScreenView
@@ -1045,9 +1045,9 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
               </div>
             </div>
           )}
-        </div>
-        <div className="relative z-10 w-full pb-2 shrink-0">
-          <ScrollingNewsTicker studioState={aiNewsState} onOpenNews={onOpenNews} />
+          <div className="w-full shrink-0">
+            <ScrollingNewsTicker studioState={aiNewsState} onOpenNews={onOpenNews} />
+          </div>
         </div>
         {!isDemoPreview && !hideAppDownload && (
           <>
@@ -1056,6 +1056,7 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
               config={effectiveMonetization?.broadcastSettings?.appDownload}
               siteName={effectiveMonetization?.siteName}
               onOpenMobileApp={onSwitchToMobile}
+              className="!bottom-16 sm:!bottom-[72px]"
             />
           </>
         )}
@@ -1195,10 +1196,10 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
         </div>
       )}
 
-      {/* Main Broadcast Stage: Colorful HD LIVE CRICKET Header -> Dual Stage (YouTube | HD Live Score) -> Batsmen, Bowler & Live Score Details */}
-      <main className="relative z-10 max-w-[1520px] mx-auto w-full flex-1 flex flex-col justify-start gap-2.5 sm:gap-3 py-1.5 min-h-0">
+      {/* Main Broadcast Stage: Colorful HD LIVE CRICKET Header -> Dual Stage (YouTube | HD Live Score) -> Headlines -> Audio & News */}
+      <main className="relative z-10 max-w-[1520px] mx-auto w-full flex-1 flex flex-col justify-start gap-2 py-1 min-h-0">
         {/* TOP COLORFUL HD BROADCAST HEADER BANNER */}
-        <header className="relative overflow-hidden rounded-2xl border-2 border-cyan-400/50 dark:border-cyan-400/40 bg-gradient-to-r from-[#071535] via-[#0c1e4a] to-[#081738] px-3.5 py-2.5 sm:px-5 sm:py-3 shadow-[0_14px_38px_rgba(2,6,23,0.45)] flex flex-wrap items-center justify-between gap-3">
+        <header className="relative overflow-hidden rounded-2xl border-2 border-cyan-400/50 dark:border-cyan-400/40 bg-gradient-to-r from-[#071535] via-[#0c1e4a] to-[#081738] px-3.5 py-2 sm:px-5 sm:py-2 shadow-[0_14px_38px_rgba(2,6,23,0.45)] flex flex-wrap items-center justify-between gap-2.5">
           {/* Colorful Spectrum Top Accent Line */}
           <div
             aria-hidden="true"
@@ -1253,6 +1254,14 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
             </button>
             {!isDemoPreview && (
               <>
+                {!hideAppDownload && (
+                  <AppDownloadButton
+                    variant="compact"
+                    config={effectiveMonetization?.broadcastSettings?.appDownload}
+                    siteName={effectiveMonetization?.siteName}
+                    onOpenMobileApp={onSwitchToMobile}
+                  />
+                )}
                 <ThemeToggleButton variant="broadcast" />
                 {onSwitchToMobile && (
                   <button
@@ -1310,70 +1319,70 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
           </div>
         )}
 
-        {/* DUAL STAGE (TOP CENTERPIECE): Left YouTube / Ground Screen + Right HD Animated Live Score Advertisement Screen */}
-        <section className="w-full max-w-[1520px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
-          <div className="lg:col-span-7 flex flex-col">
-            {(!ignoreHoldScreen && tvScreen?.enabled) || displayMatch.gameState === 'scheduled' ? (
-              <div className="w-full flex-1 bg-white/95 dark:bg-[#0a1329]/90 backdrop-blur-md border border-slate-300 dark:border-slate-700/80 rounded-2xl p-1.5 shadow-md dark:shadow-xl flex flex-col justify-between">
-                <TvScreenView
-                  tvScreen={tvScreen}
-                  nextMatch={effectiveMonetization?.broadcastSettings?.nextMatch}
-                  variant="broadcast"
-                  embedded
-                  compactDual
-                  hasLiveMatch={displayMatch.gameState !== 'scheduled'}
-                  onAdPlaybackChange={setIsTvAdPlaying}
-                  onVideoPlaybackError={checkBroadcastVideoStatus}
+        {/* DUAL STAGE + LIVE SCROLLING HEADLINE DIRECTLY UNDER SCREEN */}
+        <div className="w-full max-w-[1520px] mx-auto flex flex-col gap-1.5">
+          <section className="w-full grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+            <div className="lg:col-span-7 flex flex-col">
+              {(!ignoreHoldScreen && tvScreen?.enabled) || displayMatch.gameState === 'scheduled' ? (
+                <div className="w-full flex-1 bg-white/95 dark:bg-[#0a1329]/90 backdrop-blur-md border border-slate-300 dark:border-slate-700/80 rounded-2xl p-1.5 shadow-md dark:shadow-xl flex flex-col justify-between">
+                  <TvScreenView
+                    tvScreen={tvScreen}
+                    nextMatch={effectiveMonetization?.broadcastSettings?.nextMatch}
+                    variant="broadcast"
+                    embedded
+                    compactDual
+                    hasLiveMatch={displayMatch.gameState !== 'scheduled'}
+                    onAdPlaybackChange={setIsTvAdPlaying}
+                    onVideoPlaybackError={checkBroadcastVideoStatus}
+                  />
+                </div>
+              ) : (
+                <LiveAnimatedMatchCard
+                  match={displayMatch}
+                  activeBallEvent={activeBallEvent}
+                  animationsEnabled={replayOrLiveAnimationsEnabled}
+                  battingColor={teamTheme.accentHex}
+                  bowlingColor={bowlingTheme.accentHex}
+                  compact={canFitSingleScreen}
+                  compactDual={true}
+                  topTv={true}
+                  isVoiceSpeaking={isVoiceSpeaking}
                 />
-              </div>
-            ) : (
-              <LiveAnimatedMatchCard
-                match={displayMatch}
-                activeBallEvent={activeBallEvent}
-                animationsEnabled={replayOrLiveAnimationsEnabled}
-                battingColor={teamTheme.accentHex}
-                bowlingColor={bowlingTheme.accentHex}
-                compact={canFitSingleScreen}
-                compactDual={true}
-                topTv={true}
-                isVoiceSpeaking={isVoiceSpeaking}
-              />
-            )}
-          </div>
+              )}
+            </div>
 
-          <div className="lg:col-span-5 flex flex-col">
-            {rightScreenMode === 'live_score' ? (
-              <LiveScoreAdvertisementBoard
-                match={displayMatch}
-                activeBallEvent={activeBallEvent}
-                animationsEnabled={replayOrLiveAnimationsEnabled}
-                scoreAnimKey={scoreAnimKey}
-                battingAccentHex={teamTheme.accentHex}
-                bowlingAccentHex={bowlingTheme.accentHex}
-                onSwitchToAdStudio={() => setRightScreenMode('ad_studio')}
-                adStudioLabel={aiNewsConfig?.sponsorAdEnabled ? 'SPONSOR AD' : 'AI NEWS'}
-              />
-            ) : (
-              <div className="relative flex-1 flex flex-col">
-                <button
-                  type="button"
-                  onClick={() => setRightScreenMode('live_score')}
-                  className="absolute top-2 right-2 z-30 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-score text-[10px] font-black uppercase tracking-wider shadow-lg transition-colors"
-                >
-                  <Tv className="w-3 h-3" />
-                  <span>LIVE SCORE</span>
-                </button>
-                <AiNewsStudioTV
-                  compact
-                  nextMatch={effectiveMonetization?.broadcastSettings?.nextMatch}
+            <div className="lg:col-span-5 flex flex-col">
+              {rightScreenMode === 'live_score' ? (
+                <LiveScoreAdvertisementBoard
+                  match={displayMatch}
+                  activeBallEvent={activeBallEvent}
+                  animationsEnabled={replayOrLiveAnimationsEnabled}
+                  scoreAnimKey={scoreAnimKey}
+                  battingAccentHex={teamTheme.accentHex}
+                  bowlingAccentHex={bowlingTheme.accentHex}
+                  onSwitchToAdStudio={() => setRightScreenMode('ad_studio')}
+                  adStudioLabel={aiNewsConfig?.sponsorAdEnabled ? 'SPONSOR AD' : 'AI NEWS'}
                 />
-              </div>
-            )}
-          </div>
-        </section>
+              ) : (
+                <div className="relative flex-1 flex flex-col">
+                  <button
+                    type="button"
+                    onClick={() => setRightScreenMode('live_score')}
+                    className="absolute top-2 right-2 z-30 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-score text-[10px] font-black uppercase tracking-wider shadow-lg transition-colors"
+                  >
+                    <Tv className="w-3 h-3" />
+                    <span>LIVE SCORE</span>
+                  </button>
+                  <AiNewsStudioTV
+                    compact
+                    nextMatch={effectiveMonetization?.broadcastSettings?.nextMatch}
+                  />
+                </div>
+              )}
+            </div>
+          </section>
 
-        {/* BELOW DUAL SCREENS: Live Scrolling News Headlines */}
-        <div className="w-full pt-0.5">
+          {/* DIRECTLY UNDER SCREENS: Live Scrolling News Headlines */}
           <ScrollingNewsTicker
             studioState={aiNewsState}
             onOpenNews={onOpenNews}
@@ -1523,6 +1532,7 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
           config={effectiveMonetization?.broadcastSettings?.appDownload}
           siteName={effectiveMonetization?.siteName}
           onOpenMobileApp={onSwitchToMobile}
+          className="!bottom-16 sm:!bottom-[72px]"
         />
       )}
 

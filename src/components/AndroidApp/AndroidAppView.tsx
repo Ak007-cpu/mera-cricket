@@ -6,6 +6,7 @@ import { MobilePitchAnimation } from './MobilePitchAnimation';
 import { HoldScreenView } from '../Common/HoldScreenView';
 import { TvScreenView } from '../Common/TvScreenView';
 import { AiNewsStudioTV } from '../Broadcast/AiNewsStudioTV';
+import { ScrollingNewsTicker } from '../Broadcast/ScrollingNewsTicker';
 import { LiveFanPollCard } from '../Common/LiveFanPollCard';
 import { AdSlot } from '../Broadcast/AdSlot';
 import { SponsorBanner } from '../Broadcast/SponsorBanner';
@@ -280,7 +281,7 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
   onOpenLegalPage
 }) => {
   const { isDark } = useTheme();
-  const { news, breakingNews, publishedBlogs } = useContent();
+  const { news, publishedBlogs } = useContent();
   const animationsEnabled = monetization?.broadcastSettings?.animationsEnabled ?? true;
   const { activeBallEvent, scoreAnimKey } = useAutoBallAnimation(match, animationsEnabled);
   const [isPollSheetOpen, setIsPollSheetOpen] = useState(false);
@@ -288,7 +289,6 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
   const [hubTab, setHubTab] = useState<'news' | 'blog' | 'info'>('news');
   const [selectedBlog, setSelectedBlog] = useState<BlogPost | null>(null);
   const [isScorecardOpen, setIsScorecardOpen] = useState(false);
-  const [newsIdx, setNewsIdx] = useState(0);
   const [isTvAdPlaying, setIsTvAdPlaying] = useState(false);
 
   const lastVibratedKeyRef = useRef<number | null>(null);
@@ -368,19 +368,6 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
     }
     return mob?.enabled === false ? mob : top || mob;
   }, [monetization?.slots]);
-
-  const tickerPool = useMemo(() => {
-    if (breakingNews.length > 0) return breakingNews;
-    return news.slice(0, 5);
-  }, [breakingNews, news]);
-
-  useEffect(() => {
-    if (tickerPool.length <= 1) return;
-    const timer = setInterval(() => {
-      setNewsIdx((prev) => (prev + 1) % tickerPool.length);
-    }, 6000);
-    return () => clearInterval(timer);
-  }, [tickerPool.length]);
 
   const openHubTab = (tab: 'news' | 'blog' | 'info') => {
     setSelectedBlog(null);
@@ -511,25 +498,6 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
         </a>
       ) : (
         inner
-      );
-    }
-
-    if (mobileNewsTickerEnabled && tickerPool.length > 0) {
-      const activeNews = tickerPool[newsIdx % tickerPool.length];
-      if (!activeNews) return null;
-      return (
-        <button
-          type="button"
-          onClick={() => openHubTab(mobileNewsPageEnabled ? 'news' : 'info')}
-          className="relative z-10 w-full rounded-xl border border-sky-300 dark:border-sky-400/25 bg-white/95 dark:bg-white/[0.045] px-2.5 py-1 flex items-center gap-2 text-left shrink-0 hover:bg-sky-50 dark:hover:bg-white/[0.08] transition-colors shadow-xs"
-        >
-          <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-score font-black uppercase tracking-wider shrink-0">
-            {activeNews.isBreaking ? 'Breaking' : 'News'}
-          </span>
-          <span className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 truncate flex-1">
-            {activeNews.title}
-          </span>
-        </button>
       );
     }
 
@@ -955,6 +923,15 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
           )}
         </div>
 
+        {/* Headlines Directly Below Screen */}
+        {mobileNewsTickerEnabled && (
+          <div className="relative z-10 w-full shrink-0 -mt-1">
+            <ScrollingNewsTicker
+              onOpenNews={() => openHubTab(mobileNewsPageEnabled ? 'news' : 'info')}
+            />
+          </div>
+        )}
+
         {renderMobileMonetizationStrip()}
         <SiteFooter
           compact
@@ -1161,15 +1138,16 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
             }}
           >
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="rounded-full p-0.5 bg-white/20 shadow-md shrink-0">
-                <TeamFlag
-                  teamName={battingTeam.name}
-                  teamCode={batCode}
-                  logoUrl={battingTeam.logoUrl}
-                  size="lg"
-                  shape="circle"
-                />
-              </div>
+              <TeamFlag
+                key={`mob-bat-flag-${batCode}-${battingTeam.name}`}
+                teamName={battingTeam.name}
+                teamCode={batCode}
+                logoUrl={battingTeam.logoUrl}
+                size="md"
+                shape="rect"
+                animateWave
+                waveDirection="left"
+              />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
                   <span className="font-cricket font-bold text-sm sm:text-base text-white truncate">
@@ -1219,13 +1197,16 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
               Bowling
             </span>
 
-            <div className="my-1 opacity-95">
+            <div className="my-0.5 flex items-center justify-center">
               <TeamFlag
+                key={`mob-bowl-flag-${bowlCode}-${bowlingTeam.name}`}
                 teamName={bowlingTeam.name}
                 teamCode={bowlCode}
                 logoUrl={bowlingTeam.logoUrl}
-                size="md"
-                shape="circle"
+                size="sm"
+                shape="rect"
+                animateWave
+                waveDirection="right"
               />
             </div>
 
@@ -1293,6 +1274,15 @@ export const AndroidAppView: React.FC<AndroidAppViewProps> = ({
         </section>
       ) : (
         <MobilePitchAnimation event={activeBallEvent} battingColor={teamTheme.accentHex} />
+      )}
+
+      {/* 3.5 SCROLLING NEWS HEADLINE BAR (DIRECTLY UNDER SCREEN) */}
+      {mobileNewsTickerEnabled && (
+        <div className="relative z-10 w-full shrink-0 -mt-0.5">
+          <ScrollingNewsTicker
+            onOpenNews={() => openHubTab(mobileNewsPageEnabled ? 'news' : 'info')}
+          />
+        </div>
       )}
 
       {/* 4. BIG HD PLAYER PHOTOS (50%+ LARGER: size="xl" 88px) IN 3-COLUMN CARDS */}
