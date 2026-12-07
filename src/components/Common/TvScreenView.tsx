@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { TvPlaylistItem, TvScreenConfig, NextMatchNoticeConfig } from '../../types/cricket';
+import { TvPlaylistItem, TvScreenConfig, TvTitleFontSize, NextMatchNoticeConfig } from '../../types/cricket';
 import { buildApiUrl } from '../../services/api';
 import { NoMatchAnimation } from './NoMatchAnimation';
 import { HoldYouTubePlayer, parseYouTubeTarget } from './HoldYouTubePlayer';
@@ -578,6 +578,43 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
     };
   }, [onAdPlaybackChange]);
 
+  const titleFontSize: TvTitleFontSize = tvScreen?.titleFontSize || 'md';
+  const titleColor = (tvScreen?.titleColor || 'rainbow').trim();
+  const isRainbowTitle = !titleColor || titleColor === 'rainbow';
+
+  const bezelTitleSizeClass =
+    titleFontSize === 'sm'
+      ? 'text-[10px]'
+      : titleFontSize === 'lg'
+      ? 'text-xs sm:text-sm'
+      : titleFontSize === 'xl'
+      ? 'text-sm sm:text-base'
+      : titleFontSize === '2xl'
+      ? 'text-base sm:text-xl'
+      : 'text-[11px] sm:text-xs';
+
+  const overlayTitleSizeClass =
+    titleFontSize === 'sm'
+      ? 'text-[10px]'
+      : titleFontSize === 'lg'
+      ? 'text-xs sm:text-sm'
+      : titleFontSize === 'xl'
+      ? 'text-sm sm:text-base'
+      : titleFontSize === '2xl'
+      ? 'text-base sm:text-lg'
+      : 'text-[11px]';
+
+  const captionSizeClass =
+    titleFontSize === 'sm'
+      ? 'text-[11px]'
+      : titleFontSize === 'lg'
+      ? 'text-sm sm:text-base'
+      : titleFontSize === 'xl'
+      ? 'text-base sm:text-lg'
+      : titleFontSize === '2xl'
+      ? 'text-lg sm:text-xl'
+      : 'text-xs sm:text-sm';
+
   const frameBody = (
     <div
       className={`w-full ${
@@ -600,17 +637,31 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
               aria-hidden="true"
               className="pointer-events-none absolute top-0 inset-x-1 h-[2.5px] rounded-full bg-gradient-to-r from-emerald-400 via-cyan-400 via-amber-400 to-rose-500"
             />
-            <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex items-center flex-wrap gap-1.5 min-w-0">
               <span className="px-1.5 py-0.5 rounded bg-gradient-to-r from-rose-500 via-amber-400 to-emerald-400 text-slate-950 font-score text-[9px] font-black uppercase tracking-wider shrink-0 shadow-sm">
                 HD
               </span>
-              <span className="font-score text-[11px] sm:text-xs font-black uppercase tracking-[0.1em] bg-gradient-to-r from-emerald-300 via-cyan-300 via-amber-300 to-rose-400 bg-clip-text text-transparent drop-shadow-[0_1px_10px_rgba(56,189,248,0.45)] truncate">
+              <span
+                className={`font-score ${bezelTitleSizeClass} font-black uppercase tracking-[0.1em] ${
+                  isRainbowTitle
+                    ? 'bg-gradient-to-r from-emerald-300 via-cyan-300 via-amber-300 to-rose-400 bg-clip-text text-transparent'
+                    : ''
+                } drop-shadow-[0_1px_10px_rgba(56,189,248,0.45)] truncate`}
+                style={!isRainbowTitle ? { color: titleColor } : undefined}
+              >
                 ADVERTISEMENT SCREEN
               </span>
               <span aria-hidden="true" className="text-cyan-400/70 font-black text-xs shrink-0">
                 •
               </span>
-              <span className="font-score text-[10px] sm:text-xs font-black uppercase tracking-wider bg-gradient-to-r from-amber-300 via-pink-400 to-cyan-300 bg-clip-text text-transparent whitespace-nowrap shrink-0">
+              <span
+                className={`font-score ${bezelTitleSizeClass} font-black uppercase tracking-wider ${
+                  isRainbowTitle
+                    ? 'bg-gradient-to-r from-amber-300 via-pink-400 to-cyan-300 bg-clip-text text-transparent'
+                    : ''
+                } whitespace-nowrap shrink-0`}
+                style={!isRainbowTitle ? { color: titleColor } : undefined}
+              >
                 ADD YOUR AD HERE
               </span>
             </div>
@@ -815,8 +866,17 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
 
               {/* Subtle Title Overlay when provided */}
               {!isNewsChannel && currentItem.title?.trim() && (
-                <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 max-w-[65%] px-2.5 py-1 rounded-lg bg-black/65 backdrop-blur-md border border-white/10 text-[11px] font-bold text-slate-100 truncate">
-                  {currentItem.title.trim()}
+                <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 max-w-[82%] px-3 py-1 rounded-lg bg-black/70 backdrop-blur-md border border-white/15 truncate">
+                  <span
+                    className={`${overlayTitleSizeClass} font-black ${
+                      isRainbowTitle
+                        ? 'bg-gradient-to-r from-emerald-300 via-cyan-300 to-amber-300 bg-clip-text text-transparent'
+                        : ''
+                    }`}
+                    style={!isRainbowTitle ? { color: titleColor } : undefined}
+                  >
+                    {currentItem.title.trim()}
+                  </span>
                 </div>
               )}
             </div>
@@ -838,7 +898,10 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
         {/* Optional Video Caption Underneath (e.g. Live Cricket Match Highlights) */}
         {showingAd && currentItem?.caption?.trim() && (
           <div className="mt-1.5 px-3 py-1.5 rounded-xl bg-slate-950/90 border border-white/10 text-center">
-            <p className="text-xs sm:text-sm font-bold text-amber-100 truncate">
+            <p
+              className={`${captionSizeClass} font-black truncate`}
+              style={{ color: isRainbowTitle ? '#fde68a' : titleColor }}
+            >
               {currentItem.caption.trim()}
             </p>
           </div>

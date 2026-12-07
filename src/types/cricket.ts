@@ -649,6 +649,8 @@ export interface TvPlaylistItem {
   relZero?: boolean;
 }
 
+export type TvTitleFontSize = 'sm' | 'md' | 'lg' | 'xl' | '2xl';
+
 export interface TvScreenConfig {
   enabled: boolean;
   obsEnabled: boolean;
@@ -661,6 +663,8 @@ export interface TvScreenConfig {
   playbackStopped: boolean;
   sponsorName: string;
   sponsorLink: string;
+  titleFontSize?: TvTitleFontSize;
+  titleColor?: string;
   playlist: TvPlaylistItem[];
 }
 
@@ -734,7 +738,7 @@ export interface NewsItem {
   authorUid?: string;
 }
 
-export type CricketNewsSource = 'all' | 'espncricinfo' | 'bbc' | 'googlenews';
+export type CricketNewsSource = 'all' | 'crex' | 'espncricinfo' | 'bbc' | 'googlenews';
 
 export interface CricketNewsSettings {
   autoSyncEnabled: boolean;

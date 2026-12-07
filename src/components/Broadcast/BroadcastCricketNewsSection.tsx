@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { CricketNewsSettings, FetchedCricketNewsItem, NewsCategory } from '../../types/cricket';
 import { useContent } from '../../context/ContentContext';
 import { buildApiUrl, fetchPublicCricketNewsFeed } from '../../services/api';
-import { ArrowRight, ExternalLink, Newspaper, Pin, Radio, Search, User, X } from 'lucide-react';
+import { ArrowRight, ExternalLink, Newspaper, Pin, Radio, Search, X } from 'lucide-react';
 
 interface BroadcastCricketNewsSectionProps {
   onOpenNews?: () => void;
@@ -77,6 +77,17 @@ function resolveDisplayImageUrl(raw?: string): string {
   return trimmed;
 }
 
+const ImageFallback: React.FC<{ title: string; compact?: boolean }> = ({ title, compact = false }) => (
+  <div className="w-full h-full bg-gradient-to-br from-slate-800 via-[#0d1c3d] to-sky-950 flex flex-col items-center justify-center text-sky-200/80 p-3 text-center">
+    <Newspaper className={compact ? 'w-5 h-5 mb-1 text-sky-300' : 'w-9 h-9 mb-2 text-sky-300'} />
+    {!compact && (
+      <span className="text-[11px] font-bold uppercase tracking-wider text-sky-200/75 line-clamp-2 max-w-[220px]">
+        {title || 'HD Cricket Headline'}
+      </span>
+    )}
+  </div>
+);
+
 export const BroadcastCricketNewsSection: React.FC<BroadcastCricketNewsSectionProps> = ({
   onOpenNews,
   isDemoPreview = false
@@ -142,7 +153,7 @@ export const BroadcastCricketNewsSection: React.FC<BroadcastCricketNewsSectionPr
         title: f.title,
         description: f.description,
         body: f.description,
-        imageUrl: resolveDisplayImageUrl(f.recommendedImageUrl || f.playerImageUrl || f.articleImageUrl),
+        imageUrl: resolveDisplayImageUrl(f.recommendedImageUrl || f.articleImageUrl || f.playerImageUrl),
         date: f.date,
         category: f.suggestedCategory,
         pinned: false,
@@ -181,7 +192,7 @@ export const BroadcastCricketNewsSection: React.FC<BroadcastCricketNewsSectionPr
   }, [searchMatchedCards]);
 
   const cards = useMemo(() => {
-    const maxDisplay = Math.max(6, news.length + (feedSettings?.maxItems || 6));
+    const maxDisplay = Math.max(8, news.length + (feedSettings?.maxItems || 8));
     const filtered = searchMatchedCards.filter((card) => matchesNewsFilter(card, activeFilter));
     return filtered.slice(0, maxDisplay);
   }, [searchMatchedCards, activeFilter, news.length, feedSettings?.maxItems]);
@@ -193,9 +204,13 @@ export const BroadcastCricketNewsSection: React.FC<BroadcastCricketNewsSectionPr
     setFailedImages((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
   };
 
+  const heroCard = cards[0] || null;
+  const sideLeadCards = cards.length > 1 ? cards.slice(1, 4) : [];
+  const gridCards = cards.length > 4 ? cards.slice(4) : [];
+
   return (
     <section
-      aria-label="Cricket News & Player Updates"
+      aria-label="HD Cricket Headlines and Stories"
       className="bg-white/95 dark:bg-[#0a1329]/90 backdrop-blur-md border border-slate-300 dark:border-slate-700/80 rounded-2xl p-4 sm:p-5 shadow-md dark:shadow-xl space-y-4"
     >
       {/* Header & Category Filter Controls */}
@@ -207,10 +222,10 @@ export const BroadcastCricketNewsSection: React.FC<BroadcastCricketNewsSectionPr
             </span>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-slate-950 dark:text-white truncate">
-                Cricket News &amp; Player Updates
+                HD Cricket Headlines &amp; Stories
               </h2>
               <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 truncate">
-                Verified match stories, breaking updates, and cricket headlines with player portraits
+                Large-format HD cricket news, match stories, and verified headlines
               </p>
             </div>
           </div>
@@ -300,7 +315,7 @@ export const BroadcastCricketNewsSection: React.FC<BroadcastCricketNewsSectionPr
         </div>
       </div>
 
-      {/* News Cards Grid */}
+      {/* CREX-Style Hero Split + Full-Width HD Image Headline Grid */}
       {cards.length === 0 ? (
         <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-dashed border-slate-300 dark:border-slate-800 p-6 text-center space-y-2.5">
           <Newspaper className="w-7 h-7 text-slate-400 dark:text-slate-600 mx-auto" />
@@ -314,7 +329,7 @@ export const BroadcastCricketNewsSection: React.FC<BroadcastCricketNewsSectionPr
           <p className="text-[11px] text-slate-600 dark:text-slate-400">
             {allCards.length > 0 && hasActiveCriteria
               ? 'Try another keyword or reset your filters to view all published and live feed stories.'
-              : 'Studio Admin → News Management tab se custom articles add karein ya Cricket News Source se auto-fetch ON karein.'}
+              : 'Studio Admin → News Management tab se custom articles add karein ya CREX Live Source se auto-fetch ON karein.'}
           </p>
           {allCards.length > 0 && hasActiveCriteria && (
             <div className="flex items-center justify-center gap-2 flex-wrap">
@@ -340,91 +355,244 @@ export const BroadcastCricketNewsSection: React.FC<BroadcastCricketNewsSectionPr
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
-          {cards.map((card, cardIdx) => {
-            const hasImage = Boolean(card.imageUrl && !failedImages[card.id]);
-            return (
+        <div className="space-y-4 sm:space-y-5">
+          {/* 1. CREX Top Hero Split */}
+          {heroCard && (
+            <div className={`grid grid-cols-1 ${sideLeadCards.length > 0 ? 'lg:grid-cols-12' : ''} gap-4`}>
+              {/* Left Lead Hero Card (Full 16:9 HD Photo + Dark Gradient Overlay) */}
               <article
-                key={`${card.id}_${cardIdx}`}
-                onClick={() => setSelectedArticle(card)}
+                onClick={() => setSelectedArticle(heroCard)}
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    setSelectedArticle(card);
+                    setSelectedArticle(heroCard);
                   }
                 }}
-                className={`group cursor-pointer rounded-xl border p-3.5 transition-colors flex gap-3.5 items-start text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
-                  card.pinned
-                    ? 'bg-amber-50/70 dark:bg-amber-500/5 border-amber-400/70 dark:border-amber-400/40 hover:border-amber-500 dark:hover:border-amber-300/70'
-                    : 'bg-slate-50/80 dark:bg-slate-950/65 border-slate-200 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-500/50'
-                }`}
+                className={`${
+                  sideLeadCards.length > 0 ? 'lg:col-span-7' : 'lg:col-span-12'
+                } group cursor-pointer relative rounded-2xl overflow-hidden border border-slate-300 dark:border-slate-700/80 bg-slate-950 aspect-video shadow-md hover:border-sky-400 transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500`}
               >
-                {/* Player / News Portrait Frame */}
-                <div className="w-20 h-24 sm:w-22 sm:h-24 rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-900 border border-slate-300 dark:border-slate-700/80 shrink-0 relative flex items-center justify-center">
-                  {hasImage ? (
-                    <img
-                      src={card.imageUrl}
-                      alt={card.playerName || card.title}
-                      referrerPolicy="no-referrer"
-                      onError={() => markImageFailed(card.id)}
-                      className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
-                    />
-                  ) : (
-                    <div className="flex flex-col items-center justify-center text-slate-400 dark:text-slate-600 p-2">
-                      <User className="w-6 h-6" />
-                      <span className="text-[9px] font-bold uppercase mt-1">Cricket</span>
-                    </div>
-                  )}
-                </div>
+                {heroCard.imageUrl && !failedImages[heroCard.id] ? (
+                  <img
+                    src={heroCard.imageUrl}
+                    alt={heroCard.title}
+                    referrerPolicy="no-referrer"
+                    onError={() => markImageFailed(heroCard.id)}
+                    className="w-full h-full object-cover object-center group-hover:scale-[1.03] transition-transform duration-500"
+                  />
+                ) : (
+                  <ImageFallback title={heroCard.title} />
+                )}
 
-                {/* Story Body */}
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="flex items-center flex-wrap gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
-                    <span className="font-extrabold text-sky-700 dark:text-sky-300">
-                      {card.category}
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/60 to-transparent"
+                />
+
+                <div className="absolute inset-x-0 bottom-0 p-4 sm:p-5 space-y-1.5">
+                  <div className="flex items-center flex-wrap gap-1.5 text-[11px] font-semibold text-slate-200">
+                    <span className="font-extrabold uppercase tracking-wider text-sky-300">
+                      {heroCard.category}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono text-[10px]">{card.date}</span>
-                    {card.pinned && (
+                    <span className="font-mono text-slate-300">{heroCard.date}</span>
+                    {heroCard.sourceLabel && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-300 font-bold">
+                        <span className="text-slate-300">{heroCard.sourceLabel}</span>
+                      </>
+                    )}
+                    {heroCard.pinned && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-0.5 text-amber-300 font-bold">
                           <Pin className="w-3 h-3" /> Pinned
                         </span>
                       </>
                     )}
-                    {card.isBreaking && (
+                    {heroCard.isBreaking && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="inline-flex items-center gap-0.5 text-rose-600 dark:text-rose-400 font-black uppercase">
+                        <span className="inline-flex items-center gap-0.5 text-rose-400 font-black uppercase">
                           <Radio className="w-3 h-3" /> Breaking
                         </span>
                       </>
                     )}
                   </div>
 
-                  <h3 className="text-sm font-black text-slate-950 dark:text-white leading-snug line-clamp-2 group-hover:text-sky-700 dark:group-hover:text-sky-300 transition-colors">
-                    {card.title}
+                  <h3 className="text-base sm:text-xl lg:text-2xl font-black text-white leading-tight line-clamp-2 group-hover:text-sky-300 transition-colors">
+                    {heroCard.title}
                   </h3>
 
-                  <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
-                    {card.description}
-                  </p>
-
-                  <div className="flex items-center justify-between gap-2 pt-0.5 text-[10px] text-slate-500 dark:text-slate-400 font-semibold">
-                    <span className="truncate">
-                      {card.playerName ? `${card.playerName}${card.teamCode ? ` (${card.teamCode})` : ''}` : card.sourceLabel}
-                    </span>
-                    <span className="text-sky-700 dark:text-sky-400 shrink-0 font-bold">
-                      Read &rarr;
-                    </span>
-                  </div>
+                  {heroCard.description && (
+                    <p className="hidden sm:line-clamp-2 text-xs text-slate-200/90 leading-relaxed max-w-2xl">
+                      {heroCard.description}
+                    </p>
+                  )}
                 </div>
               </article>
-            );
-          })}
+
+              {/* Right Column: Top 3 CREX Wide-Thumbnail Side Headlines */}
+              {sideLeadCards.length > 0 && (
+                <div className="lg:col-span-5 flex flex-col justify-between gap-3">
+                  {sideLeadCards.map((card, idx) => {
+                    const hasImage = Boolean(card.imageUrl && !failedImages[card.id]);
+                    return (
+                      <article
+                        key={`${card.id}_side_${idx}`}
+                        onClick={() => setSelectedArticle(card)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedArticle(card);
+                          }
+                        }}
+                        className={`group cursor-pointer rounded-xl border p-2.5 sm:p-3 transition-colors flex gap-3 items-center text-left flex-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
+                          card.pinned
+                            ? 'bg-amber-50/70 dark:bg-amber-500/5 border-amber-400/70 dark:border-amber-400/40 hover:border-amber-500'
+                            : 'bg-slate-50/90 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-500/60'
+                        }`}
+                      >
+                        <div className="w-28 sm:w-36 aspect-video rounded-lg overflow-hidden bg-slate-200 dark:bg-slate-900 border border-slate-300 dark:border-slate-700/80 shrink-0">
+                          {hasImage ? (
+                            <img
+                              src={card.imageUrl}
+                              alt={card.title}
+                              referrerPolicy="no-referrer"
+                              onError={() => markImageFailed(card.id)}
+                              className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
+                            />
+                          ) : (
+                            <ImageFallback title={card.title} compact />
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center flex-wrap gap-1 text-[10px] text-slate-600 dark:text-slate-400">
+                            <span className="font-extrabold text-sky-700 dark:text-sky-300 uppercase">
+                              {card.category}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono">{card.date}</span>
+                            {card.isBreaking && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-rose-600 dark:text-rose-400 font-black uppercase">
+                                  Breaking
+                                </span>
+                              </>
+                            )}
+                          </div>
+
+                          <h3 className="text-xs sm:text-sm font-black text-slate-950 dark:text-white leading-snug line-clamp-2 group-hover:text-sky-700 dark:group-hover:text-sky-300 transition-colors">
+                            {card.title}
+                          </h3>
+
+                          <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400 font-semibold">
+                            <span className="truncate">{card.sourceLabel}</span>
+                            <span className="text-sky-700 dark:text-sky-400 shrink-0 font-bold">
+                              Read &rarr;
+                            </span>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 2. Full-Width 16:9 HD Thumbnail Grid Cards Below */}
+          {gridCards.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {gridCards.map((card, cardIdx) => {
+                const hasImage = Boolean(card.imageUrl && !failedImages[card.id]);
+                return (
+                  <article
+                    key={`${card.id}_${cardIdx}`}
+                    onClick={() => setSelectedArticle(card)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedArticle(card);
+                      }
+                    }}
+                    className={`group cursor-pointer rounded-2xl border overflow-hidden transition-colors flex flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
+                      card.pinned
+                        ? 'bg-amber-50/70 dark:bg-amber-500/5 border-amber-400/70 dark:border-amber-400/40 hover:border-amber-500 dark:hover:border-amber-300/70'
+                        : 'bg-slate-50/90 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-500/50'
+                    }`}
+                  >
+                    <div className="w-full aspect-video bg-slate-200 dark:bg-slate-900 overflow-hidden relative">
+                      {hasImage ? (
+                        <img
+                          src={card.imageUrl}
+                          alt={card.title}
+                          referrerPolicy="no-referrer"
+                          onError={() => markImageFailed(card.id)}
+                          className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
+                        />
+                      ) : (
+                        <ImageFallback title={card.title} />
+                      )}
+                    </div>
+
+                    <div className="p-3.5 sm:p-4 flex-1 flex flex-col justify-between space-y-2">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center flex-wrap gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+                          <span className="font-extrabold text-sky-700 dark:text-sky-300">
+                            {card.category}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono text-[10px]">{card.date}</span>
+                          {card.pinned && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-300 font-bold">
+                                <Pin className="w-3 h-3" /> Pinned
+                              </span>
+                            </>
+                          )}
+                          {card.isBreaking && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-0.5 text-rose-600 dark:text-rose-400 font-black uppercase">
+                                <Radio className="w-3 h-3" /> Breaking
+                              </span>
+                            </>
+                          )}
+                        </div>
+
+                        <h3 className="text-sm sm:text-base font-black text-slate-950 dark:text-white leading-snug line-clamp-2 group-hover:text-sky-700 dark:group-hover:text-sky-300 transition-colors">
+                          {card.title}
+                        </h3>
+
+                        <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
+                          {card.description}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-slate-500 dark:text-slate-400 font-semibold border-t border-slate-200/70 dark:border-slate-800/80">
+                        <span className="truncate">
+                          {card.playerName ? `${card.playerName}${card.teamCode ? ` (${card.teamCode})` : ''}` : card.sourceLabel}
+                        </span>
+                        <span className="text-sky-700 dark:text-sky-400 shrink-0 font-bold">
+                          Read &rarr;
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -439,13 +607,13 @@ export const BroadcastCricketNewsSection: React.FC<BroadcastCricketNewsSectionPr
             onClick={(e) => e.stopPropagation()}
           >
             {selectedArticle.imageUrl && !failedImages[selectedArticle.id] && (
-              <div className="h-56 sm:h-64 bg-slate-200 dark:bg-slate-950 relative overflow-hidden">
+              <div className="aspect-video bg-slate-200 dark:bg-slate-950 relative overflow-hidden">
                 <img
                   src={selectedArticle.imageUrl}
-                  alt={selectedArticle.playerName || selectedArticle.title}
+                  alt={selectedArticle.title}
                   referrerPolicy="no-referrer"
                   onError={() => markImageFailed(selectedArticle.id)}
-                  className="w-full h-full object-cover object-top"
+                  className="w-full h-full object-cover object-center"
                 />
                 <button
                   type="button"

@@ -884,7 +884,11 @@ app.get('/api/admin/cricket-news/feed', requireAdmin, async (req: Request, res: 
   try {
     const sourceRaw = typeof req.query.source === 'string' ? req.query.source : undefined;
     const source =
-      sourceRaw === 'all' || sourceRaw === 'espncricinfo' || sourceRaw === 'bbc' || sourceRaw === 'googlenews'
+      sourceRaw === 'all' ||
+      sourceRaw === 'crex' ||
+      sourceRaw === 'espncricinfo' ||
+      sourceRaw === 'bbc' ||
+      sourceRaw === 'googlenews'
         ? sourceRaw
         : undefined;
     const query = typeof req.query.query === 'string' ? req.query.query : undefined;
@@ -908,6 +912,17 @@ app.get('/api/admin/cricket-news/feed', requireAdmin, async (req: Request, res: 
     });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Failed to fetch cricket news' });
+  }
+});
+
+// Admin: Import a single CREX or cricket news article + HD image from URL
+app.post('/api/admin/cricket-news/import-url', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
+    const article = await cricketNewsService.importCricketArticleFromUrl(rawUrl);
+    return res.json({ success: true, article });
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'Failed to import article from link' });
   }
 });
 

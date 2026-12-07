@@ -137,6 +137,8 @@ const DEFAULT_CONFIG: MonetizationConfig = {
       playbackStopped: false,
       sponsorName: '',
       sponsorLink: '',
+      titleFontSize: 'md',
+      titleColor: 'rainbow',
       playlist: []
     },
     soundSettings: {
@@ -578,6 +580,16 @@ class MonetizationService {
             typeof input.broadcastSettings?.tvScreen?.sponsorLink === 'string'
               ? this.sanitizeUrl(input.broadcastSettings.tvScreen.sponsorLink).slice(0, 2000)
               : '',
+          titleFontSize:
+            typeof input.broadcastSettings?.tvScreen?.titleFontSize === 'string' &&
+            ['sm', 'md', 'lg', 'xl', '2xl'].includes(input.broadcastSettings.tvScreen.titleFontSize)
+              ? input.broadcastSettings.tvScreen.titleFontSize
+              : 'md',
+          titleColor:
+            typeof input.broadcastSettings?.tvScreen?.titleColor === 'string' &&
+            /^(rainbow|#[0-9a-fA-F]{6})$/.test(input.broadcastSettings.tvScreen.titleColor.trim())
+              ? input.broadcastSettings.tvScreen.titleColor.trim()
+              : 'rainbow',
           playlist: Array.isArray(input.broadcastSettings?.tvScreen?.playlist)
             ? input.broadcastSettings!.tvScreen!.playlist
                 .filter((item): item is NonNullable<MonetizationConfig['broadcastSettings']>['tvScreen'] extends infer T ? T extends { playlist: (infer P)[] } ? P : never : never =>

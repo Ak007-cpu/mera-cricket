@@ -5,6 +5,8 @@ import { TeamFlag } from '../TeamFlag';
 import { PlayerAvatar } from '../PlayerAvatar';
 import { CricketUmpireSignal } from './CricketUmpireSignal';
 import { ScoreboardChatbotTrigger } from '../Common/CricketChatbotWidget';
+import { useContent } from '../../context/ContentContext';
+import { TvTitleFontSize } from '../../types/cricket';
 import { Tv, Sparkles } from 'lucide-react';
 
 function getMatchCondition(match: MatchState): {
@@ -73,6 +75,23 @@ export const LiveScoreAdvertisementBoard: React.FC<LiveScoreAdvertisementBoardPr
   onSwitchToAdStudio,
   adStudioLabel = 'AD / NEWS'
 }) => {
+  const { cloudMonetization } = useContent();
+  const tvScreenConfig = cloudMonetization?.broadcastSettings?.tvScreen;
+  const titleFontSize: TvTitleFontSize = tvScreenConfig?.titleFontSize || 'md';
+  const titleColor = (tvScreenConfig?.titleColor || 'rainbow').trim();
+  const isRainbowTitle = !titleColor || titleColor === 'rainbow';
+
+  const headerTitleSizeClass =
+    titleFontSize === 'sm'
+      ? 'text-[10px]'
+      : titleFontSize === 'lg'
+      ? 'text-xs sm:text-sm'
+      : titleFontSize === 'xl'
+      ? 'text-sm sm:text-base'
+      : titleFontSize === '2xl'
+      ? 'text-base sm:text-lg'
+      : 'text-[11px] sm:text-xs';
+
   const { battingTeam, bowlingTeam, striker, nonStriker, currentBowler, currentPartnership, recentBalls } = match;
   const batCode = (battingTeam.shortName || battingTeam.code || 'BAT').toUpperCase();
   const bowlCode = (bowlingTeam.shortName || bowlingTeam.code || 'BOWL').toUpperCase();
@@ -134,13 +153,27 @@ export const LiveScoreAdvertisementBoard: React.FC<LiveScoreAdvertisementBoardPr
           <span className="px-1.5 py-0.5 rounded bg-gradient-to-r from-emerald-400 via-cyan-400 to-amber-400 text-slate-950 font-score text-[9px] font-black uppercase tracking-wider shrink-0 shadow-sm">
             HD
           </span>
-          <span className="font-score text-[11px] sm:text-xs font-black uppercase tracking-[0.08em] bg-gradient-to-r from-emerald-300 via-cyan-300 via-amber-300 to-rose-400 bg-clip-text text-transparent drop-shadow-[0_2px_10px_rgba(56,189,248,0.45)] whitespace-nowrap">
+          <span
+            className={`font-score ${headerTitleSizeClass} font-black uppercase tracking-[0.08em] ${
+              isRainbowTitle
+                ? 'bg-gradient-to-r from-emerald-300 via-cyan-300 via-amber-300 to-rose-400 bg-clip-text text-transparent'
+                : ''
+            } drop-shadow-[0_2px_10px_rgba(56,189,248,0.45)] truncate`}
+            style={!isRainbowTitle ? { color: titleColor } : undefined}
+          >
             ADVERTISEMENT SCREEN
           </span>
           <span aria-hidden="true" className="text-cyan-400/70 font-black text-xs shrink-0">
             •
           </span>
-          <span className="font-score text-[10px] sm:text-[11px] font-black uppercase tracking-wider bg-gradient-to-r from-amber-300 via-pink-400 to-cyan-300 bg-clip-text text-transparent whitespace-nowrap">
+          <span
+            className={`font-score ${headerTitleSizeClass} font-black uppercase tracking-wider ${
+              isRainbowTitle
+                ? 'bg-gradient-to-r from-amber-300 via-pink-400 to-cyan-300 bg-clip-text text-transparent'
+                : ''
+            } whitespace-nowrap`}
+            style={!isRainbowTitle ? { color: titleColor } : undefined}
+          >
             ADD YOUR AD HERE
           </span>
         </div>

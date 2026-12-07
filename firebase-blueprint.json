@@ -168,6 +168,8 @@
         "tvPlaybackStopped": { "type": "boolean" },
         "tvSponsorName": { "type": "string", "minLength": 0, "maxLength": 120 },
         "tvSponsorLink": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "tvTitleFontSize": { "type": "string", "enum": ["sm", "md", "lg", "xl", "2xl"] },
+        "tvTitleColor": { "type": "string", "minLength": 0, "maxLength": 24 },
         "tvPlaylist": { "type": "array", "description": "Bounded list of up to 20 TV Screen ad/video playlist items" },
         "soundEnabled": { "type": "boolean" },
         "soundObsEnabled": { "type": "boolean" },

@@ -199,6 +199,8 @@ service cloud.firestore {
         && (!('tvPlaybackStopped' in data) || data.tvPlaybackStopped is bool)
         && isOptionalString(data, 'tvSponsorName', 120)
         && isOptionalString(data, 'tvSponsorLink', 2000)
+        && (!('tvTitleFontSize' in data) || (data.tvTitleFontSize is string && data.tvTitleFontSize in ['sm', 'md', 'lg', 'xl', '2xl']))
+        && (!('tvTitleColor' in data) || (data.tvTitleColor is string && data.tvTitleColor.size() <= 24 && data.tvTitleColor.matches('^(rainbow|#[0-9a-fA-F]{6})$')))
         && (!('tvPlaylist' in data) || (data.tvPlaylist is list && data.tvPlaylist.size() <= 20 && (data.tvPlaylist.size() == 0 || isValidTvPlaylistItem(data.tvPlaylist[0]))));
     }
 
@@ -238,7 +240,7 @@ service cloud.firestore {
           'holdSponsorLinkUrl', 'nextMatchName', 'nextMatchTime',
           'matchTimerActive', 'matchTimerStartedAt', 'matchTimerAccumulatedMs',
           'tvEnabled', 'tvObsEnabled', 'tvFullScreenTakeover', 'tvLoop', 'tvBatBallBetweenAds', 'tvBatBallGapSec',
-          'tvPlayNowItemId', 'tvPlayNowNonce', 'tvPlaybackStopped', 'tvSponsorName', 'tvSponsorLink', 'tvPlaylist',
+          'tvPlayNowItemId', 'tvPlayNowNonce', 'tvPlaybackStopped', 'tvSponsorName', 'tvSponsorLink', 'tvTitleFontSize', 'tvTitleColor', 'tvPlaylist',
           'soundEnabled', 'soundObsEnabled', 'soundEffectsVolume', 'soundCrowdVolume',
           'soundVoiceRate', 'soundVoiceVolume',
           'soundFourUrl', 'soundSixUrl', 'soundWicketUrl', 'soundCrowdUrl',
@@ -384,7 +386,7 @@ service cloud.firestore {
           'holdSponsorLinkUrl', 'nextMatchName', 'nextMatchTime',
           'matchTimerActive', 'matchTimerStartedAt', 'matchTimerAccumulatedMs',
           'tvEnabled', 'tvObsEnabled', 'tvFullScreenTakeover', 'tvLoop', 'tvBatBallBetweenAds', 'tvBatBallGapSec',
-          'tvPlayNowItemId', 'tvPlayNowNonce', 'tvPlaybackStopped', 'tvSponsorName', 'tvSponsorLink', 'tvPlaylist',
+          'tvPlayNowItemId', 'tvPlayNowNonce', 'tvPlaybackStopped', 'tvSponsorName', 'tvSponsorLink', 'tvTitleFontSize', 'tvTitleColor', 'tvPlaylist',
           'soundEnabled', 'soundObsEnabled', 'soundEffectsVolume', 'soundCrowdVolume',
           'soundVoiceRate', 'soundVoiceVolume',
           'soundFourUrl', 'soundSixUrl', 'soundWicketUrl', 'soundCrowdUrl',
@@ -411,7 +413,7 @@ service cloud.firestore {
           'holdSponsorLinkUrl', 'nextMatchName', 'nextMatchTime',
           'matchTimerActive', 'matchTimerStartedAt', 'matchTimerAccumulatedMs',
           'tvEnabled', 'tvObsEnabled', 'tvFullScreenTakeover', 'tvLoop', 'tvBatBallBetweenAds', 'tvBatBallGapSec',
-          'tvPlayNowItemId', 'tvPlayNowNonce', 'tvPlaybackStopped', 'tvSponsorName', 'tvSponsorLink', 'tvPlaylist',
+          'tvPlayNowItemId', 'tvPlayNowNonce', 'tvPlaybackStopped', 'tvSponsorName', 'tvSponsorLink', 'tvTitleFontSize', 'tvTitleColor', 'tvPlaylist',
           'soundEnabled', 'soundObsEnabled', 'soundEffectsVolume', 'soundCrowdVolume',
           'soundVoiceRate', 'soundVoiceVolume',
           'soundFourUrl', 'soundSixUrl', 'soundWicketUrl', 'soundCrowdUrl',

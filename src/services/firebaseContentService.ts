@@ -830,6 +830,13 @@ export function subscribeSiteMonetization(
             playbackStopped: Boolean(d.tvPlaybackStopped),
             sponsorName: clampString(d.tvSponsorName, 120),
             sponsorLink: clampString(d.tvSponsorLink, 2000),
+            titleFontSize: (['sm', 'md', 'lg', 'xl', '2xl'].includes(String(d.tvTitleFontSize))
+              ? String(d.tvTitleFontSize)
+              : 'md') as 'sm' | 'md' | 'lg' | 'xl' | '2xl',
+            titleColor:
+              typeof d.tvTitleColor === 'string' && /^(rainbow|#[0-9a-fA-F]{6})$/.test(d.tvTitleColor.trim())
+                ? d.tvTitleColor.trim()
+                : 'rainbow',
             playlist: Array.isArray(d.tvPlaylist)
               ? d.tvPlaylist
                   .filter((item: any) => item && typeof item === 'object' && typeof item.url === 'string' && item.url.trim().length > 0)
@@ -1264,6 +1271,14 @@ export async function saveSiteConfigToFirestore(cfg: MonetizationConfig): Promis
     tvPlaybackStopped: Boolean(cfg.broadcastSettings?.tvScreen?.playbackStopped),
     tvSponsorName: clampString(cfg.broadcastSettings?.tvScreen?.sponsorName || '', 120),
     tvSponsorLink: clampString(cfg.broadcastSettings?.tvScreen?.sponsorLink || '', 2000),
+    tvTitleFontSize: (['sm', 'md', 'lg', 'xl', '2xl'].includes(String(cfg.broadcastSettings?.tvScreen?.titleFontSize))
+      ? String(cfg.broadcastSettings?.tvScreen?.titleFontSize)
+      : 'md') as 'sm' | 'md' | 'lg' | 'xl' | '2xl',
+    tvTitleColor:
+      typeof cfg.broadcastSettings?.tvScreen?.titleColor === 'string' &&
+      /^(rainbow|#[0-9a-fA-F]{6})$/.test(cfg.broadcastSettings.tvScreen.titleColor.trim())
+        ? cfg.broadcastSettings.tvScreen.titleColor.trim()
+        : 'rainbow',
     tvPlaylist: Array.isArray(cfg.broadcastSettings?.tvScreen?.playlist)
       ? cfg.broadcastSettings!.tvScreen!.playlist
           .filter((item) => item && typeof item.url === 'string' && item.url.trim().length > 0 && !item.url.startsWith('data:'))

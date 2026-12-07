@@ -18,6 +18,7 @@ import {
   deleteAdminNewsFromServer,
   fetchAdminCricketNewsFeed,
   fetchServerAdminNews,
+  importCricketNewsFromUrl,
   saveAdminNewsToServer,
   updateAdminCricketNewsSettings
 } from '../../services/api';
@@ -63,7 +64,8 @@ interface StudioNewsManagerProps {
 const CATEGORIES: NewsCategory[] = NEWS_CATEGORIES;
 
 const SOURCE_OPTIONS: Array<{ value: CricketNewsSource; label: string }> = [
-  { value: 'all', label: 'All Cricket Sources (ESPNcricinfo + BBC + Google)' },
+  { value: 'all', label: 'All Cricket Sources (CREX HD + ESPNcricinfo + BBC + Google)' },
+  { value: 'crex', label: 'CREX Live Cricket News (crex.com — Large HD Photos)' },
   { value: 'espncricinfo', label: 'ESPNcricinfo' },
   { value: 'bbc', label: 'BBC Sport Cricket' },
   { value: 'googlenews', label: 'Google News Cricket (Topic Search)' }
@@ -149,14 +151,18 @@ export const StudioNewsManager: React.FC<StudioNewsManagerProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [filterCategory, setFilterCategory] = useState<'All' | NewsCategory>('All');
 
+  // Quick CREX / Article URL Importer state
+  const [importUrlInput, setImportUrlInput] = useState('');
+  const [isImportingUrl, setIsImportingUrl] = useState(false);
+
   // Cricket News Source & Fetcher state
   const [showRssPanel, setShowRssPanel] = useState(false);
   const [feedSettings, setFeedSettings] = useState<CricketNewsSettings>({
     autoSyncEnabled: true,
     source: 'all',
     query: '',
-    maxItems: 6,
-    preferPlayerImage: true,
+    maxItems: 8,
+    preferPlayerImage: false,
     updatedAt: 0
   });
   const [isLoadingSettings, setIsLoadingSettings] = useState(false);
@@ -435,7 +441,43 @@ export const StudioNewsManager: React.FC<StudioNewsManagerProps> = ({
     const choice = storyImageChoice[story.id];
     if (choice === 'article' && story.articleImageUrl) return story.articleImageUrl;
     if (choice === 'player' && story.playerImageUrl) return story.playerImageUrl;
-    return story.recommendedImageUrl || story.playerImageUrl || story.articleImageUrl || '';
+    return story.recommendedImageUrl || story.articleImageUrl || story.playerImageUrl || '';
+  };
+
+  const handleImportFromUrl = async () => {
+    const trimmed = importUrlInput.trim();
+    if (!trimmed) {
+      setFeedback({ text: 'Pehle CREX ya kisi bhi cricket news article ka link paste karein.', type: 'error' });
+      return;
+    }
+    setIsImportingUrl(true);
+    setFeedback(null);
+    try {
+      const article = await importCricketNewsFromUrl(trimmed, adminPin);
+      if (article) {
+        setEditingId(null);
+        setTitle(article.title || '');
+        setBody(article.body || article.description || '');
+        setSummary(article.description || '');
+        if (article.imageUrl) {
+          setFeaturedImageUrl(article.imageUrl);
+          setFeaturedImageMode('url');
+          setFeaturedPreviewFailed(false);
+        }
+        setCategory(article.category || 'Match Update');
+        setDate(article.date || todayIso());
+        setIsBreaking(article.category === 'Breaking');
+        setImportUrlInput('');
+        setFeedback({
+          text: `${article.sourceName || 'Article'} se headline, story aur HD photo load ho gayi! Check karke Publish dabayein.`,
+          type: 'success'
+        });
+      }
+    } catch (err: any) {
+      setFeedback({ text: err?.message || 'Link import nahi ho saka. Valid https:// link dalein.', type: 'error' });
+    } finally {
+      setIsImportingUrl(false);
+    }
   };
 
   const handlePublishFetchedStory = async (story: FetchedCricketNewsItem) => {
@@ -710,6 +752,38 @@ export const StudioNewsManager: React.FC<StudioNewsManagerProps> = ({
               <span>Cancel Edit</span>
             </button>
           )}
+        </div>
+
+        {/* Quick CREX / Cricket News Link Importer */}
+        <div className="bg-slate-950/85 border border-sky-500/30 rounded-xl p-3.5 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <label htmlFor="crex-news-import-url" className="text-sky-300 font-bold flex items-center gap-1.5">
+              <Link2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Quick Import from CREX or Cricket News Link (Optional)</span>
+            </label>
+            <span className="text-[11px] text-slate-400">
+              crex.com news automatically live hoti hain — ya koi bhi article link paste karein
+            </span>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              id="crex-news-import-url"
+              type="url"
+              value={importUrlInput}
+              onChange={(e) => setImportUrlInput(e.target.value)}
+              placeholder="https://crex.com/cricket-news/..."
+              className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+            />
+            <button
+              type="button"
+              disabled={isImportingUrl || !importUrlInput.trim()}
+              onClick={handleImportFromUrl}
+              className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50"
+            >
+              <Sparkles className={`w-3.5 h-3.5 ${isImportingUrl ? 'animate-spin' : ''}`} />
+              <span>{isImportingUrl ? 'Importing...' : 'Import Story & HD Photo'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Title, Category, Date */}
@@ -1198,7 +1272,7 @@ export const StudioNewsManager: React.FC<StudioNewsManagerProps> = ({
                 )}
               </h3>
               <p className="text-[11px] text-slate-400">
-                Fetch stories from ESPNcricinfo, BBC Sport, or Google News to import into the editor or publish directly.
+                Fetch stories with large HD photos from CREX Live Cricket News, ESPNcricinfo, BBC Sport, or Google News.
               </p>
             </div>
           </button>

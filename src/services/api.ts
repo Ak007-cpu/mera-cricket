@@ -1,4 +1,4 @@
-import { MatchState, ActiveMatchConfig, DiscoverableMatch, MatchTriggerDefinition, PlayerDetailedStats, CompletedMatchItem, CommentaryItem, CommentaryFeedResponse, MatchHighlightsResponse, MonetizationConfig, LiveViewerStats, CricketNewsSettings, CricketNewsSource, FetchedCricketNewsItem, NewsItem, AiNewsStudioConfig, AiNewsStudioState, AiNewsVoiceName, AiNewsEditorialCategory, ChatbotLanguage, ChatbotHistoryItem, ChatbotStatusResponse, ChatbotAskResponse, ChatbotAdminConfig } from '../types/cricket';
+import { MatchState, ActiveMatchConfig, DiscoverableMatch, MatchTriggerDefinition, PlayerDetailedStats, CompletedMatchItem, CommentaryItem, CommentaryFeedResponse, MatchHighlightsResponse, MonetizationConfig, LiveViewerStats, CricketNewsSettings, CricketNewsSource, FetchedCricketNewsItem, NewsCategory, NewsItem, AiNewsStudioConfig, AiNewsStudioState, AiNewsVoiceName, AiNewsEditorialCategory, ChatbotLanguage, ChatbotHistoryItem, ChatbotStatusResponse, ChatbotAskResponse, ChatbotAdminConfig } from '../types/cricket';
 
 export interface SyncResponse {
   success: boolean;
@@ -2415,6 +2415,35 @@ export async function fetchAdminCricketNewsFeed(
     items: Array.isArray(json.items) ? json.items : [],
     settings: json.settings || null
   };
+}
+
+export async function importCricketNewsFromUrl(
+  url: string,
+  adminPin: string
+): Promise<{
+  title: string;
+  description: string;
+  body: string;
+  imageUrl: string;
+  date: string;
+  sourceName: string;
+  articleUrl: string;
+  category: NewsCategory;
+}> {
+  const res = await fetch(buildApiUrl('/api/admin/cricket-news/import-url'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'x-admin-pin': adminPin
+    },
+    body: JSON.stringify({ url })
+  });
+  const json = await res.json();
+  if (!res.ok || !json.article) {
+    throw new Error(json.error || 'Failed to import article from link');
+  }
+  return json.article;
 }
 
 export async function updateAdminCricketNewsSettings(

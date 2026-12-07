@@ -140,8 +140,8 @@ const DEFAULT_SETTINGS: CricketNewsSettings = {
   autoSyncEnabled: true,
   source: 'all',
   query: '',
-  maxItems: 6,
-  preferPlayerImage: true,
+  maxItems: 8,
+  preferPlayerImage: false,
   updatedAt: Date.now()
 };
 
@@ -310,6 +310,182 @@ async function fetchRssXml(url: string): Promise<string | null> {
   }
 }
 
+async function fetchHtmlPage(url: string, timeoutMs = 6500): Promise<string | null> {
+  try {
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+      },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!res.ok) return null;
+    return await res.text();
+  } catch {
+    return null;
+  }
+}
+
+function isBlockedPrivateUrl(parsed: URL): boolean {
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal'
+  ) {
+    return true;
+  }
+  if (/^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) {
+    return true;
+  }
+  return false;
+}
+
+function resolveAbsoluteImageUrl(rawImg: string | undefined, baseUrl: string): string | undefined {
+  if (!rawImg) return undefined;
+  const trimmed = rawImg.trim();
+  if (!trimmed || trimmed.startsWith('data:')) return undefined;
+  if (/^assets\//i.test(trimmed) || trimmed.includes('logo.png')) return undefined;
+  try {
+    const abs = new URL(trimmed, baseUrl).toString();
+    return sanitizeHttpImageUrl(abs);
+  } catch {
+    return undefined;
+  }
+}
+
+function upgradeCrexImageUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  let clean = raw.trim();
+  if (!clean) return undefined;
+  if (clean.startsWith('http://')) clean = `https://${clean.slice(7)}`;
+  if (!clean.startsWith('https://')) return undefined;
+  // Strip thumbnail downgrade query string so CREX/onecricket CDN serves full HD wide image
+  if (clean.includes('akamaized.net') && clean.includes('?type=')) {
+    clean = clean.split('?')[0];
+  }
+  return clean.slice(0, 1900);
+}
+
+async function fetchCrexCricketNews(matchers: PlayerMatchEntry[]): Promise<FetchedCricketNewsItem[]> {
+  const candidates = ['https://crex.com/cricket-news', 'https://crex.live/cricket-news'];
+  let html: string | null = null;
+  let baseUrl = 'https://crex.com';
+
+  for (const url of candidates) {
+    html = await fetchHtmlPage(url, 6500);
+    if (html && html.includes('cricket-news')) {
+      baseUrl = url.startsWith('https://crex.live') ? 'https://crex.live' : 'https://crex.com';
+      break;
+    }
+  }
+  if (!html) return [];
+
+  const $ = load(html);
+  const byPath = new Map<
+    string,
+    {
+      href: string;
+      title: string;
+      imageUrl?: string;
+      metaText?: string;
+    }
+  >();
+
+  $('a[href*="cricket-news/"], a[href*="news/"]').each((_idx, el) => {
+    const a = $(el);
+    const rawHref = (a.attr('href') || '').trim();
+    if (!rawHref || rawHref.endsWith('/cricket-news') || rawHref.endsWith('/cricket-news/')) return;
+    if (!/-[0-9a-f]{12,}$/i.test(rawHref) && !rawHref.includes('cricket-news/')) return;
+
+    let absHref = rawHref;
+    try {
+      absHref = new URL(rawHref.startsWith('/') ? rawHref : `/${rawHref.replace(/^\/+/, '')}`, baseUrl).toString();
+    } catch {
+      return;
+    }
+
+    const imgEl = a.find('img').first();
+    const imgSrc = upgradeCrexImageUrl(
+      imgEl.attr('src') || imgEl.attr('data-src') || a.closest('div').find('img').first().attr('src')
+    );
+    const imgTitle = (imgEl.attr('title') || imgEl.attr('alt') || '').replace(/\s+/g, ' ').trim();
+
+    let rawText = a.text().replace(/\s+/g, ' ').trim();
+    // Strip trailing author/timestamp pattern e.g. "Arjun∙ 17 mins ago" or "Sakshi • 2 hrs ago"
+    let metaText = '';
+    const metaMatch = rawText.match(/([A-Za-z .]{2,24}\s*[∙•]\s*\d+\s*(?:min|mins|hr|hrs|hour|hours|day|days)\s*ago)$/i);
+    if (metaMatch) {
+      metaText = metaMatch[1].trim();
+      rawText = rawText.slice(0, rawText.length - metaMatch[0].length).trim();
+    }
+
+    const cleanTitle = (imgTitle && imgTitle.length >= 16 ? imgTitle : rawText).replace(/^"+|"+$/g, '').trim();
+    if (!cleanTitle || cleanTitle.length < 16) return;
+
+    const key = absHref.toLowerCase();
+    const existing = byPath.get(key);
+    if (!existing) {
+      byPath.set(key, {
+        href: absHref,
+        title: cleanTitle,
+        imageUrl: imgSrc,
+        metaText
+      });
+    } else {
+      if (!existing.imageUrl && imgSrc) existing.imageUrl = imgSrc;
+      if (cleanTitle.length > existing.title.length) existing.title = cleanTitle;
+      if (!existing.metaText && metaText) existing.metaText = metaText;
+    }
+  });
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const results: FetchedCricketNewsItem[] = [];
+
+  for (const entry of byPath.values()) {
+    if (results.length >= 16) break;
+    const matchedPlayer = detectPlayerInText(entry.title, matchers);
+    const detectedTeam = matchedPlayer?.teamCode || detectTeamCodeInText(entry.title) || undefined;
+    const playerImageUrl = matchedPlayer
+      ? `/api/player/photo?name=${encodeURIComponent(matchedPlayer.name)}&team=${encodeURIComponent(matchedPlayer.teamCode)}`
+      : undefined;
+    const articleImageUrl = entry.imageUrl;
+    const teamFallbackUrl = detectedTeam ? `/api/team/flag/${encodeURIComponent(detectedTeam)}` : undefined;
+
+    const description = entry.metaText
+      ? `${entry.title} — CREX Cricket News (${entry.metaText})`
+      : `${entry.title} — Latest cricket story and match analysis on CREX News.`;
+
+    const slugHash = crypto
+      .createHash('sha256')
+      .update(`crex|${entry.href}`)
+      .digest('hex')
+      .slice(0, 16);
+
+    results.push({
+      id: `crex_${slugHash}`,
+      title: entry.title.slice(0, 200),
+      description: description.slice(0, 1200),
+      date: todayStr,
+      sourceName: 'CREX News',
+      articleUrl: entry.href,
+      articleImageUrl,
+      playerImageUrl,
+      matchedPlayerName: matchedPlayer?.name,
+      matchedTeamCode: detectedTeam,
+      recommendedImageUrl: articleImageUrl || playerImageUrl || teamFallbackUrl || '',
+      suggestedCategory: inferCategory(entry.title, description)
+    });
+  }
+
+  return results;
+}
+
 function buildSourceUrls(source: CricketNewsSource, query: string): Array<{ url: string; sourceName: string }> {
   const cleanQuery = query.trim().replace(/[^\w\s-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
   const gNewsSearch = cleanQuery
@@ -329,6 +505,7 @@ function buildSourceUrls(source: CricketNewsSource, query: string): Array<{ url:
     sourceName: cleanQuery ? `Cricket News (${cleanQuery})` : 'Google News Cricket'
   };
 
+  if (source === 'crex') return [];
   if (source === 'espncricinfo') return [espn];
   if (source === 'bbc') return [bbc];
   if (source === 'googlenews') return [gnews];
@@ -426,13 +603,13 @@ class CricketNewsService {
         const raw = JSON.parse(fsSync.readFileSync(SETTINGS_FILE, 'utf-8'));
         this.settings = {
           autoSyncEnabled: raw.autoSyncEnabled !== undefined ? Boolean(raw.autoSyncEnabled) : true,
-          source: ['all', 'espncricinfo', 'bbc', 'googlenews'].includes(raw.source) ? raw.source : 'all',
+          source: ['all', 'crex', 'espncricinfo', 'bbc', 'googlenews'].includes(raw.source) ? raw.source : 'all',
           query: typeof raw.query === 'string' ? raw.query.slice(0, 60) : '',
           maxItems:
             typeof raw.maxItems === 'number' && Number.isFinite(raw.maxItems)
               ? Math.max(2, Math.min(12, Math.round(raw.maxItems)))
-              : 6,
-          preferPlayerImage: raw.preferPlayerImage !== undefined ? Boolean(raw.preferPlayerImage) : true,
+              : 8,
+          preferPlayerImage: raw.preferPlayerImage !== undefined ? Boolean(raw.preferPlayerImage) : false,
           updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now()
         };
       }
@@ -474,7 +651,7 @@ class CricketNewsService {
       autoSyncEnabled:
         patch.autoSyncEnabled !== undefined ? Boolean(patch.autoSyncEnabled) : this.settings.autoSyncEnabled,
       source:
-        patch.source && ['all', 'espncricinfo', 'bbc', 'googlenews'].includes(patch.source)
+        patch.source && ['all', 'crex', 'espncricinfo', 'bbc', 'googlenews'].includes(patch.source)
           ? patch.source
           : this.settings.source,
       query: typeof patch.query === 'string' ? patch.query.trim().slice(0, 60) : this.settings.query,
@@ -566,9 +743,10 @@ class CricketNewsService {
     preferPlayerImage?: boolean;
     forceRefresh?: boolean;
   }): Promise<FetchedCricketNewsItem[]> {
-    const source = options?.source && ['all', 'espncricinfo', 'bbc', 'googlenews'].includes(options.source)
-      ? options.source
-      : this.settings.source;
+    const source =
+      options?.source && ['all', 'crex', 'espncricinfo', 'bbc', 'googlenews'].includes(options.source)
+        ? options.source
+        : this.settings.source;
     const query = typeof options?.query === 'string' ? options.query.trim().slice(0, 60) : this.settings.query;
     const limit = Math.max(1, Math.min(18, options?.limit || this.settings.maxItems || 8));
     const preferPlayerImage =
@@ -583,35 +761,45 @@ class CricketNewsService {
     const targets = buildSourceUrls(source, query);
     const matchers = buildPlayerMatchers();
 
-    const xmlResults = await Promise.all(
-      targets.map(async (t) => {
-        const xml = await fetchRssXml(t.url);
-        if (!xml) return [];
-        return parseRssFeedItems(xml, t.sourceName, matchers);
-      })
-    );
+    const includeCrex = source === 'all' || source === 'crex';
+    const [crexItems, xmlResults] = await Promise.all([
+      includeCrex ? fetchCrexCricketNews(matchers) : Promise.resolve([]),
+      Promise.all(
+        targets.map(async (t) => {
+          const xml = await fetchRssXml(t.url);
+          if (!xml) return [];
+          return parseRssFeedItems(xml, t.sourceName, matchers);
+        })
+      )
+    ]);
 
     const seenTitles = new Set<string>();
     const seenIds = new Set<string>();
-    let combined: FetchedCricketNewsItem[] = [];
+    const combined: FetchedCricketNewsItem[] = [];
 
-    for (const list of xmlResults) {
+    const allLists = includeCrex ? [crexItems, ...xmlResults] : xmlResults;
+    for (const list of allLists) {
       for (const item of list) {
         const normTitle = item.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 48);
         if (!normTitle || seenTitles.has(normTitle) || seenIds.has(item.id)) continue;
         seenTitles.add(normTitle);
         seenIds.add(item.id);
 
-        // Optional keyword filter when querying ESPN/BBC feeds
         if (query && source !== 'googlenews') {
           const qLower = query.toLowerCase();
           const haystack = `${item.title} ${item.description} ${item.matchedPlayerName || ''}`.toLowerCase();
           if (!haystack.includes(qLower)) continue;
         }
 
-        const recommendedImageUrl = preferPlayerImage
-          ? item.playerImageUrl || item.articleImageUrl || (item.matchedTeamCode ? `/api/team/flag/${encodeURIComponent(item.matchedTeamCode)}` : '')
-          : item.articleImageUrl || item.playerImageUrl || (item.matchedTeamCode ? `/api/team/flag/${encodeURIComponent(item.matchedTeamCode)}` : '');
+        // For CREX cards or when preferPlayerImage is false, lead with the wide HD article photo
+        const recommendedImageUrl =
+          item.sourceName === 'CREX News' || !preferPlayerImage
+            ? item.articleImageUrl ||
+              item.playerImageUrl ||
+              (item.matchedTeamCode ? `/api/team/flag/${encodeURIComponent(item.matchedTeamCode)}` : '')
+            : item.playerImageUrl ||
+              item.articleImageUrl ||
+              (item.matchedTeamCode ? `/api/team/flag/${encodeURIComponent(item.matchedTeamCode)}` : '');
 
         combined.push({
           ...item,
@@ -620,16 +808,99 @@ class CricketNewsService {
       }
     }
 
-    // Prioritize articles that matched a cricket player photo or article image, and newest date
     combined.sort((a, b) => {
-      const aScore = (a.playerImageUrl ? 2 : a.articleImageUrl ? 1 : 0);
-      const bScore = (b.playerImageUrl ? 2 : b.articleImageUrl ? 1 : 0);
-      if (bScore !== aScore && b.date === a.date) return bScore - aScore;
-      return b.date.localeCompare(a.date);
+      const aCrex = a.sourceName === 'CREX News' && a.articleImageUrl ? 3 : a.articleImageUrl ? 2 : a.playerImageUrl ? 1 : 0;
+      const bCrex = b.sourceName === 'CREX News' && b.articleImageUrl ? 3 : b.articleImageUrl ? 2 : b.playerImageUrl ? 1 : 0;
+      if (b.date !== a.date) return b.date.localeCompare(a.date);
+      return bCrex - aCrex;
     });
 
     feedCache.set(cacheKey, { fetchedAt: Date.now(), items: combined });
     return combined.slice(0, limit);
+  }
+
+  async importCricketArticleFromUrl(rawUrl: string): Promise<{
+    title: string;
+    description: string;
+    body: string;
+    imageUrl: string;
+    date: string;
+    sourceName: string;
+    articleUrl: string;
+    category: NewsCategory;
+  }> {
+    const trimmed = (rawUrl || '').trim();
+    if (!trimmed) {
+      throw new Error('Please paste a valid CREX or cricket news article URL.');
+    }
+    const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    let parsed: URL;
+    try {
+      parsed = new URL(candidate);
+    } catch {
+      throw new Error('Invalid article URL format.');
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol) || isBlockedPrivateUrl(parsed)) {
+      throw new Error('Only public http/https cricket news links are allowed.');
+    }
+
+    const html = await fetchHtmlPage(parsed.toString(), 8000);
+    if (!html) {
+      throw new Error('Could not load that news page. Please check the link or try another story.');
+    }
+
+    const $ = load(html);
+    const ogTitle =
+      $('meta[property="og:title"]').attr('content') ||
+      $('meta[name="twitter:title"]').attr('content') ||
+      $('h1').first().text() ||
+      $('title').first().text() ||
+      '';
+    const cleanTitle = ogTitle.replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (!cleanTitle) {
+      throw new Error('Could not detect a headline from that link.');
+    }
+
+    const ogDesc =
+      $('meta[property="og:description"]').attr('content') ||
+      $('meta[name="description"]').attr('content') ||
+      '';
+    const rawImg =
+      $('meta[property="og:image"]').attr('content') ||
+      $('meta[name="twitter:image"]').attr('content') ||
+      $('article img').first().attr('src') ||
+      $('img[src*="onecricketnews"], img[src*="akamaized"]').first().attr('src') ||
+      '';
+    const imageUrl =
+      upgradeCrexImageUrl(resolveAbsoluteImageUrl(rawImg, parsed.toString())) ||
+      resolveAbsoluteImageUrl(rawImg, parsed.toString()) ||
+      '';
+
+    const paragraphs = $('article p, main p, p')
+      .map((_i, el) => $(el).text().replace(/\s+/g, ' ').trim())
+      .get()
+      .filter(
+        (txt) =>
+          txt.length >= 35 &&
+          !/^(search|follow us|copyright|all rights reserved|subscribe|cookie)/i.test(txt)
+      );
+    const uniqueParagraphs = Array.from(new Set(paragraphs)).slice(0, 12);
+    const bodyText = (uniqueParagraphs.join('\n\n') || ogDesc || cleanTitle).trim().slice(0, 12000);
+    const descText = (ogDesc.replace(/\s+/g, ' ').trim() || uniqueParagraphs[0] || cleanTitle).slice(0, 1200);
+
+    const hostLabel = parsed.hostname.replace(/^www\./i, '');
+    const sourceName = /crex/i.test(hostLabel) ? 'CREX News' : hostLabel;
+
+    return {
+      title: cleanTitle,
+      description: descText,
+      body: bodyText,
+      imageUrl,
+      date: new Date().toISOString().slice(0, 10),
+      sourceName,
+      articleUrl: parsed.toString(),
+      category: inferCategory(cleanTitle, descText)
+    };
   }
 }
 

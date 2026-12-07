@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
-import { NewsCategory, NewsItem } from '../../types/cricket';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FetchedCricketNewsItem, NewsCategory } from '../../types/cricket';
 import { useContent } from '../../context/ContentContext';
-import { buildApiUrl } from '../../services/api';
+import { buildApiUrl, fetchPublicCricketNewsFeed } from '../../services/api';
 import { ThemeToggleButton } from '../Common/ThemeToggleButton';
-import { ArrowLeft, BookOpen, Newspaper, Pin, Radio, X } from 'lucide-react';
+import { ArrowLeft, BookOpen, ExternalLink, Newspaper, Pin, Radio, X } from 'lucide-react';
 
 import { LegalPageType } from '../Legal/LegalPages';
 import { SiteFooter } from '../Common/SiteFooter';
@@ -16,6 +16,20 @@ interface NewsPageProps {
 }
 
 type NewsPageFilter = 'All' | 'ODI' | 'T20' | 'Test' | NewsCategory;
+
+interface UnifiedNewsArticle {
+  id: string;
+  title: string;
+  description: string;
+  body: string;
+  imageUrl: string;
+  date: string;
+  category: NewsCategory;
+  pinned: boolean;
+  isBreaking: boolean;
+  sourceLabel: string;
+  articleUrl?: string;
+}
 
 const FILTER_OPTIONS: NewsPageFilter[] = [
   'All',
@@ -31,10 +45,10 @@ const FILTER_OPTIONS: NewsPageFilter[] = [
   'General'
 ];
 
-function matchesNewsPageFilter(item: NewsItem, filter: NewsPageFilter): boolean {
+function matchesNewsPageFilter(item: UnifiedNewsArticle, filter: NewsPageFilter): boolean {
   if (filter === 'All') return true;
   if (filter === 'ODI' || filter === 'T20' || filter === 'Test') {
-    const haystack = `${item.title} ${item.description} ${item.body || ''} ${item.category}`;
+    const haystack = `${item.title} ${item.description} ${item.body || ''} ${item.category} ${item.sourceLabel}`;
     if (filter === 'ODI') {
       return /\b(odi|odis|one-day|one day|50-over|50 over|champions trophy|world cup)\b/i.test(haystack);
     }
@@ -46,11 +60,11 @@ function matchesNewsPageFilter(item: NewsItem, filter: NewsPageFilter): boolean 
   return item.category === filter;
 }
 
-function resolveFeaturedImage(item: NewsItem): string {
-  const raw = (item.featuredImageUrl || item.imageUrl || '').trim();
-  if (!raw) return '';
-  if (raw.startsWith('/api/')) return buildApiUrl(raw);
-  return raw;
+function resolveImg(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/api/')) return buildApiUrl(trimmed);
+  return trimmed;
 }
 
 export const NewsPage: React.FC<NewsPageProps> = ({
@@ -60,10 +74,77 @@ export const NewsPage: React.FC<NewsPageProps> = ({
   onOpenLegalPage
 }) => {
   const { news } = useContent();
+  const [feedItems, setFeedItems] = useState<FetchedCricketNewsItem[]>([]);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [filter, setFilter] = useState<NewsPageFilter>('All');
-  const [selectedArticle, setSelectedArticle] = useState<NewsItem | null>(null);
+  const [selectedArticle, setSelectedArticle] = useState<UnifiedNewsArticle | null>(null);
 
-  const filteredNews = news.filter((item) => matchesNewsPageFilter(item, filter));
+  useEffect(() => {
+    let mounted = true;
+    fetchPublicCricketNewsFeed()
+      .then((res) => {
+        if (!mounted) return;
+        setFeedItems(res.enabled ? res.items : []);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const allArticles = useMemo<UnifiedNewsArticle[]>(() => {
+    const adminCards: UnifiedNewsArticle[] = news.map((item) => ({
+      id: item.id,
+      title: item.title,
+      description: item.description,
+      body: item.body || item.description,
+      imageUrl: resolveImg(item.featuredImageUrl || item.imageUrl),
+      date: item.date,
+      category: item.category,
+      pinned: Boolean(item.pinned),
+      isBreaking: Boolean(item.isBreaking),
+      sourceLabel: 'Official Desk'
+    }));
+
+    const seenTitles = new Set(
+      adminCards.map((c) => c.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 48))
+    );
+    const seenIds = new Set(adminCards.map((c) => c.id));
+
+    const autoCards: UnifiedNewsArticle[] = [];
+    for (const f of feedItems) {
+      const normTitle = f.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 48);
+      if (!normTitle || seenTitles.has(normTitle) || seenIds.has(f.id)) continue;
+      seenTitles.add(normTitle);
+      seenIds.add(f.id);
+      autoCards.push({
+        id: f.id,
+        title: f.title,
+        description: f.description,
+        body: f.description,
+        imageUrl: resolveImg(f.recommendedImageUrl || f.articleImageUrl || f.playerImageUrl),
+        date: f.date,
+        category: f.suggestedCategory,
+        pinned: false,
+        isBreaking: f.suggestedCategory === 'Breaking',
+        sourceLabel: f.sourceName,
+        articleUrl: f.articleUrl
+      });
+    }
+    return [...adminCards, ...autoCards];
+  }, [news, feedItems]);
+
+  const filteredNews = useMemo(
+    () => allArticles.filter((item) => matchesNewsPageFilter(item, filter)),
+    [allArticles, filter]
+  );
+
+  const markImageFailed = (id: string) => {
+    setFailedImages((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+  };
+
+  const leadArticle = filteredNews[0] || null;
+  const gridArticles = filteredNews.slice(1);
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-[#030712] text-slate-950 dark:text-slate-100 flex flex-col">
@@ -101,10 +182,10 @@ export const NewsPage: React.FC<NewsPageProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <h1 className="text-2xl sm:text-3xl font-black text-slate-950 dark:text-white tracking-tight">
-              Latest Cricket News &amp; Live Updates
+              HD Live Cricket News &amp; Headlines
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1">
-              Match updates, breaking headlines, team transfers, and verified announcements.
+              Large-format cricket stories, breaking headlines, match reports, and live feed highlights.
             </p>
           </div>
 
@@ -136,80 +217,172 @@ export const NewsPage: React.FC<NewsPageProps> = ({
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
-            {filteredNews.map((item, idx) => {
-              const featuredImg = resolveFeaturedImage(item);
-              const fullBody = item.body || item.description;
-              const isLongBody = fullBody.length > 260;
-
-              return (
-                <article
-                  key={item.id}
-                  onClick={() => setSelectedArticle(item)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setSelectedArticle(item);
-                    }
-                  }}
-                  className={`group cursor-pointer rounded-2xl bg-white dark:bg-[#0a1329]/80 border overflow-hidden flex flex-col shadow-sm dark:shadow-none transition-colors hover:border-sky-400 dark:hover:border-sky-400/50 text-left ${
-                    idx === 0 && item.pinned
-                      ? 'md:col-span-2 border-amber-500/60 dark:border-amber-400/40'
-                      : 'border-slate-300 dark:border-sky-400/20'
-                  }`}
-                >
-                  {featuredImg && (
-                    <div className={`${idx === 0 && item.pinned ? 'h-56 sm:h-72' : 'h-48'} bg-slate-200 dark:bg-slate-950 overflow-hidden`}>
-                      <img
-                        src={featuredImg}
-                        alt={item.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
-                      />
+          <div className="space-y-5">
+            {/* CREX-Style Lead HD Headline */}
+            {leadArticle && (
+              <article
+                onClick={() => setSelectedArticle(leadArticle)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedArticle(leadArticle);
+                  }
+                }}
+                className={`group cursor-pointer rounded-2xl bg-white dark:bg-[#0a1329]/85 border overflow-hidden grid grid-cols-1 md:grid-cols-12 shadow-md dark:shadow-none transition-colors hover:border-sky-400 dark:hover:border-sky-400/50 text-left ${
+                  leadArticle.pinned
+                    ? 'border-amber-500/60 dark:border-amber-400/40'
+                    : 'border-slate-300 dark:border-sky-400/20'
+                }`}
+              >
+                <div className="md:col-span-7 aspect-video bg-slate-200 dark:bg-slate-950 overflow-hidden">
+                  {leadArticle.imageUrl && !failedImages[leadArticle.id] ? (
+                    <img
+                      src={leadArticle.imageUrl}
+                      alt={leadArticle.title}
+                      referrerPolicy="no-referrer"
+                      onError={() => markImageFailed(leadArticle.id)}
+                      className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-gradient-to-br from-slate-800 via-[#0d1c3d] to-sky-950 flex flex-col items-center justify-center text-sky-200/80 p-6">
+                      <Newspaper className="w-10 h-10 mb-2 text-sky-300" />
+                      <span className="text-xs font-bold uppercase tracking-wider">HD Cricket Lead Story</span>
                     </div>
                   )}
+                </div>
 
-                  <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between space-y-3">
-                    <div className="space-y-2">
-                      <div className="flex items-center flex-wrap gap-2 text-xs text-slate-600 dark:text-slate-400">
-                        <span className="font-bold text-sky-700 dark:text-sky-300">{item.category}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono">{item.date}</span>
-                        {item.pinned && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-semibold">
-                              <Pin className="w-3 h-3" /> Pinned
-                            </span>
-                          </>
-                        )}
-                        {item.isBreaking && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-bold">
-                              <Radio className="w-3 h-3" /> Breaking
-                            </span>
-                          </>
+                <div className="md:col-span-5 p-5 sm:p-6 flex flex-col justify-between space-y-3">
+                  <div className="space-y-2.5">
+                    <div className="flex items-center flex-wrap gap-2 text-xs text-slate-600 dark:text-slate-400">
+                      <span className="font-extrabold text-sky-700 dark:text-sky-300">{leadArticle.category}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono">{leadArticle.date}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{leadArticle.sourceLabel}</span>
+                      {leadArticle.pinned && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-semibold">
+                            <Pin className="w-3 h-3" /> Pinned
+                          </span>
+                        </>
+                      )}
+                      {leadArticle.isBreaking && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-bold">
+                            <Radio className="w-3 h-3" /> Breaking
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <h2 className="text-xl sm:text-2xl font-black text-slate-950 dark:text-white leading-snug group-hover:text-sky-700 dark:group-hover:text-sky-300 transition-colors">
+                      {leadArticle.title}
+                    </h2>
+                    <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed line-clamp-4">
+                      {leadArticle.description || leadArticle.body}
+                    </p>
+                  </div>
+
+                  <div className="pt-2 flex items-center justify-between text-xs font-bold text-sky-700 dark:text-sky-400 border-t border-slate-200 dark:border-slate-800">
+                    <span>Read Full Story &rarr;</span>
+                  </div>
+                </div>
+              </article>
+            )}
+
+            {/* Big 16:9 HD Image Cards Grid */}
+            {gridArticles.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+                {gridArticles.map((item) => {
+                  const hasImage = Boolean(item.imageUrl && !failedImages[item.id]);
+                  const fullBody = item.body || item.description;
+                  const isLongBody = fullBody.length > 260;
+
+                  return (
+                    <article
+                      key={item.id}
+                      onClick={() => setSelectedArticle(item)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedArticle(item);
+                        }
+                      }}
+                      className={`group cursor-pointer rounded-2xl bg-white dark:bg-[#0a1329]/80 border overflow-hidden flex flex-col shadow-sm dark:shadow-none transition-colors hover:border-sky-400 dark:hover:border-sky-400/50 text-left ${
+                        item.pinned
+                          ? 'border-amber-500/60 dark:border-amber-400/40'
+                          : 'border-slate-300 dark:border-sky-400/20'
+                      }`}
+                    >
+                      <div className="w-full aspect-video bg-slate-200 dark:bg-slate-950 overflow-hidden">
+                        {hasImage ? (
+                          <img
+                            src={item.imageUrl}
+                            alt={item.title}
+                            referrerPolicy="no-referrer"
+                            onError={() => markImageFailed(item.id)}
+                            className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
+                          />
+                        ) : (
+                          <div className="w-full h-full bg-gradient-to-br from-slate-800 via-[#0d1c3d] to-sky-950 flex flex-col items-center justify-center text-sky-200/80 p-4">
+                            <Newspaper className="w-8 h-8 mb-1.5 text-sky-300" />
+                            <span className="text-[10px] font-bold uppercase tracking-wider">HD Cricket News</span>
+                          </div>
                         )}
                       </div>
 
-                      <h2 className="text-lg sm:text-xl font-black text-slate-950 dark:text-white leading-snug group-hover:text-sky-700 dark:group-hover:text-sky-300 transition-colors">
-                        {item.title}
-                      </h2>
-                      <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line line-clamp-4">
-                        {item.description || fullBody}
-                      </p>
-                    </div>
+                      <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+                        <div className="space-y-1.5">
+                          <div className="flex items-center flex-wrap gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+                            <span className="font-bold text-sky-700 dark:text-sky-300">{item.category}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono">{item.date}</span>
+                            {item.pinned && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-semibold">
+                                  <Pin className="w-3 h-3" /> Pinned
+                                </span>
+                              </>
+                            )}
+                            {item.isBreaking && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-bold">
+                                  <Radio className="w-3 h-3" /> Breaking
+                                </span>
+                              </>
+                            )}
+                          </div>
 
-                    <div className="pt-1 flex items-center justify-between text-xs font-bold text-sky-700 dark:text-sky-400">
-                      <span>{isLongBody ? 'Read Full Article →' : 'View Story →'}</span>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
+                          <h2 className="text-base sm:text-lg font-black text-slate-950 dark:text-white leading-snug line-clamp-2 group-hover:text-sky-700 dark:group-hover:text-sky-300 transition-colors">
+                            {item.title}
+                          </h2>
+                          <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed line-clamp-3">
+                            {item.description || fullBody}
+                          </p>
+                        </div>
+
+                        <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/80 flex items-center justify-between text-xs font-bold">
+                          <span className="text-slate-500 dark:text-slate-400 truncate font-semibold">
+                            {item.sourceLabel}
+                          </span>
+                          <span className="text-sky-700 dark:text-sky-400 shrink-0">
+                            {isLongBody ? 'Read Full Article →' : 'View Story →'}
+                          </span>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </main>
@@ -224,13 +397,14 @@ export const NewsPage: React.FC<NewsPageProps> = ({
             className="bg-white dark:bg-[#0a1329] border border-slate-300 dark:border-slate-700 rounded-2xl max-w-2xl w-full max-h-[88vh] overflow-y-auto shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            {resolveFeaturedImage(selectedArticle) && (
-              <div className="h-56 sm:h-72 bg-slate-200 dark:bg-slate-950 relative overflow-hidden">
+            {selectedArticle.imageUrl && !failedImages[selectedArticle.id] && (
+              <div className="aspect-video bg-slate-200 dark:bg-slate-950 relative overflow-hidden">
                 <img
-                  src={resolveFeaturedImage(selectedArticle)}
+                  src={selectedArticle.imageUrl}
                   alt={selectedArticle.title}
                   referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover object-top"
+                  onError={() => markImageFailed(selectedArticle.id)}
+                  className="w-full h-full object-cover object-center"
                 />
                 <button
                   type="button"
@@ -249,6 +423,8 @@ export const NewsPage: React.FC<NewsPageProps> = ({
                   <span className="font-extrabold text-sky-700 dark:text-sky-300">{selectedArticle.category}</span>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono">{selectedArticle.date}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{selectedArticle.sourceLabel}</span>
                   {selectedArticle.pinned && (
                     <>
                       <span aria-hidden="true">·</span>
@@ -267,7 +443,7 @@ export const NewsPage: React.FC<NewsPageProps> = ({
                   )}
                 </div>
 
-                {!resolveFeaturedImage(selectedArticle) && (
+                {(!selectedArticle.imageUrl || failedImages[selectedArticle.id]) && (
                   <button
                     type="button"
                     onClick={() => setSelectedArticle(null)}
@@ -287,7 +463,23 @@ export const NewsPage: React.FC<NewsPageProps> = ({
                 {selectedArticle.body || selectedArticle.description}
               </div>
 
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-end">
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                {selectedArticle.articleUrl ? (
+                  <a
+                    href={selectedArticle.articleUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-700 dark:text-sky-300 hover:underline"
+                  >
+                    <span>Read Full Story on {selectedArticle.sourceLabel}</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                ) : (
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Published via {selectedArticle.sourceLabel}
+                  </span>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setSelectedArticle(null)}

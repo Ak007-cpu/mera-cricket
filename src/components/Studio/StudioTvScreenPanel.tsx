@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MediaLibraryItem, TvPlaylistItem, TvPlaylistMediaType, TvScreenConfig } from '../../types/cricket';
+import { MediaLibraryItem, TvPlaylistItem, TvPlaylistMediaType, TvScreenConfig, TvTitleFontSize } from '../../types/cricket';
 import { uploadImageAsset, uploadTvVideoAsset } from '../../services/firebaseContentService';
 import { useContent } from '../../context/ContentContext';
 import { extractIframeSrcIfHtml, isYouTubeChannelLiveUrl, parseYouTubeTarget } from '../Common/HoldYouTubePlayer';
@@ -38,7 +38,9 @@ import {
   ListChecks,
   Loader2,
   X,
-  XCircle
+  XCircle,
+  Type,
+  Palette
 } from 'lucide-react';
 import { TvMultiUrlSlots } from './TvMultiUrlSlots';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
@@ -315,6 +317,8 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
   const [gapSecInput, setGapSecInput] = useState<number>(tvScreen.batBallGapSec || 5);
   const [sponsorNameInput, setSponsorNameInput] = useState<string>(tvScreen.sponsorName || '');
   const [sponsorLinkInput, setSponsorLinkInput] = useState<string>(tvScreen.sponsorLink || '');
+  const [titleFontSizeDraft, setTitleFontSizeDraft] = useState<TvTitleFontSize>(tvScreen.titleFontSize || 'md');
+  const [titleColorDraft, setTitleColorDraft] = useState<string>(tvScreen.titleColor || 'rainbow');
   const [durationDrafts, setDurationDrafts] = useState<Record<string, number>>({});
 
   const livePreviewRef = useRef<HTMLVideoElement | null>(null);
@@ -331,6 +335,8 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
     setGapSecInput(tvScreen.batBallGapSec || 5);
     setSponsorNameInput(tvScreen.sponsorName || '');
     setSponsorLinkInput(tvScreen.sponsorLink || '');
+    setTitleFontSizeDraft(tvScreen.titleFontSize || 'md');
+    setTitleColorDraft(tvScreen.titleColor || 'rainbow');
     const map: Record<string, number> = {};
     (tvScreen.playlist || []).forEach((item) => {
       map[item.id] = item.durationSec || 10;
@@ -1234,6 +1240,19 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
       },
       'TV Screen Sponsor info save ho gayi!',
       'Sponsor Saved'
+    );
+  };
+
+  const handleSaveTitleStyle = async (overrideSize?: TvTitleFontSize, overrideColor?: string) => {
+    const nextSize = overrideSize || titleFontSizeDraft || 'md';
+    const nextColor = (overrideColor ?? titleColorDraft) || 'rainbow';
+    await safeUpdateTv(
+      {
+        titleFontSize: nextSize,
+        titleColor: nextColor
+      },
+      'Screen Title Font Size aur Color save ho gaye — Broadcast par live apply ho gaya!',
+      'Title Style Saved'
     );
   };
 
@@ -2629,6 +2648,159 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
           onCancel={() => !isSaving && setConfirmBatchDeleteOpen(false)}
           onConfirm={handleConfirmBatchDeletePlaylist}
         />
+      </div>
+
+      {/* 3.5 Screen Title Font Size & Color Customization */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+        <div className="pb-2 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-black uppercase tracking-wider text-white flex items-center gap-2">
+              <Type className="w-4 h-4 text-cyan-400" />
+              <span>Screen Title Font Size &amp; Color</span>
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Advertisement Screen title, overlay title aur caption ka font size bara/chhota karein aur apni pasand ka color set karein.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={() => handleSaveTitleStyle()}
+            className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black flex items-center gap-1.5 disabled:opacity-40 transition-colors"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>Save Title Style</span>
+          </button>
+        </div>
+
+        {/* Font Size Presets */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+              <Type className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Title Font Size</span>
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { id: 'sm', label: 'Small' },
+                  { id: 'md', label: 'Normal' },
+                  { id: 'lg', label: 'Large' },
+                  { id: 'xl', label: 'XL' },
+                  { id: '2xl', label: 'HD Giant' }
+                ] as Array<{ id: TvTitleFontSize; label: string }>
+              ).map((opt) => {
+                const active = titleFontSizeDraft === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setTitleFontSizeDraft(opt.id)}
+                    className={`px-3 py-2 rounded-xl text-xs font-black border transition-colors ${
+                      active
+                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-sm'
+                        : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Color Swatches & Custom Picker */}
+          <div className="space-y-2">
+            <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+              <Palette className="w-3.5 h-3.5 text-amber-400" />
+              <span>Title Color</span>
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTitleColorDraft('rainbow')}
+                className={`px-3 py-2 rounded-xl text-xs font-black border transition-colors ${
+                  titleColorDraft === 'rainbow'
+                    ? 'border-cyan-400 bg-slate-800 text-white shadow-sm'
+                    : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                <span className="bg-gradient-to-r from-emerald-300 via-cyan-300 via-amber-300 to-rose-400 bg-clip-text text-transparent">
+                  HD Rainbow
+                </span>
+              </button>
+
+              {(
+                [
+                  { hex: '#ffffff', label: 'White' },
+                  { hex: '#fde047', label: 'Gold' },
+                  { hex: '#22d3ee', label: 'Cyan' },
+                  { hex: '#34d399', label: 'Emerald' },
+                  { hex: '#fb7185', label: 'Rose' },
+                  { hex: '#fb923c', label: 'Orange' }
+                ]
+              ).map((swatch) => {
+                const active = titleColorDraft.toLowerCase() === swatch.hex.toLowerCase();
+                return (
+                  <button
+                    key={swatch.hex}
+                    type="button"
+                    title={swatch.label}
+                    aria-label={`Select ${swatch.label} title color`}
+                    onClick={() => setTitleColorDraft(swatch.hex)}
+                    className={`w-8 h-8 rounded-xl border-2 transition-transform ${
+                      active ? 'border-white scale-110 shadow-lg' : 'border-slate-700 hover:scale-105'
+                    }`}
+                    style={{ backgroundColor: swatch.hex }}
+                  />
+                );
+              })}
+
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-[11px] font-bold text-slate-300 cursor-pointer hover:border-slate-500">
+                <span>Custom</span>
+                <input
+                  type="color"
+                  aria-label="Custom title hex color"
+                  value={/^#[0-9a-fA-F]{6}$/.test(titleColorDraft) ? titleColorDraft : '#fde047'}
+                  onChange={(e) => setTitleColorDraft(e.target.value)}
+                  className="w-6 h-6 rounded cursor-pointer bg-transparent border-0 p-0"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        {/* Live Bezel Preview */}
+        <div className="rounded-xl bg-[#050b18] border border-cyan-400/30 p-3.5 space-y-2">
+          <div className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+            Live Screen Title Preview
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="px-1.5 py-0.5 rounded bg-gradient-to-r from-rose-500 via-amber-400 to-emerald-400 text-slate-950 font-score text-[9px] font-black uppercase">
+              HD
+            </span>
+            <span
+              className={`font-score font-black uppercase tracking-wider ${
+                titleFontSizeDraft === 'sm'
+                  ? 'text-xs'
+                  : titleFontSizeDraft === 'lg'
+                  ? 'text-sm sm:text-base'
+                  : titleFontSizeDraft === 'xl'
+                  ? 'text-base sm:text-lg'
+                  : titleFontSizeDraft === '2xl'
+                  ? 'text-lg sm:text-2xl'
+                  : 'text-xs sm:text-sm'
+              } ${
+                titleColorDraft === 'rainbow'
+                  ? 'bg-gradient-to-r from-emerald-300 via-cyan-300 via-amber-300 to-rose-400 bg-clip-text text-transparent'
+                  : ''
+              }`}
+              style={titleColorDraft !== 'rainbow' ? { color: titleColorDraft } : undefined}
+            >
+              ADVERTISEMENT SCREEN • ADD YOUR AD HERE
+            </span>
+          </div>
+        </div>
       </div>
 
       {/* 4. Optional Sponsor Name & Link */}
