@@ -97,7 +97,7 @@ function getDiagnosticHint(errorCode: string, httpStatus?: number): string | nul
     return 'Repeated 401/PIN rejections: verify the Admin PIN matches the server configuration and unlock Studio Admin again.';
   }
   if (code === 'FILE_TOO_LARGE' || httpStatus === 413) {
-    return 'Repeated 413 payload limits: uploaded media exceeds the 60 MB server limit or reverse-proxy body cap.';
+    return 'Repeated 413 payload limits: uploaded media exceeds the 2 GB server limit or reverse-proxy body cap.';
   }
   if (code === 'UNSUPPORTED_FORMAT' || code === 'UNSUPPORTED_MIME_TYPE' || code === 'BAD_MEDIA_PAYLOAD') {
     return 'Repeated 400 format rejections: verify file extension & MIME type (MP4, WebM, MOV, MKV, PNG, JPG, WEBP supported).';

@@ -856,8 +856,8 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
           setFormError('Recording khali thi — dobara koshish karein.');
           return;
         }
-        if (blob.size > 60 * 1024 * 1024) {
-          setFormError('Recorded video 60MB se badi hai — chhoti clip record karein.');
+        if (blob.size > 2 * 1024 * 1024 * 1024) {
+          setFormError('Recorded video 2GB se badi hai — chhoti clip record karein.');
           return;
         }
 
@@ -1822,7 +1822,7 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
             {activeTab !== 'youtube' && activeTab !== 'embed' && (
               <div className="md:col-span-3">
                 <label className="text-xs font-semibold text-slate-300 block mb-1">
-                  {activeTab === 'image' ? 'Image File Upload' : 'Recorded Video Upload (max 60MB)'}
+                  {activeTab === 'image' ? 'Image File Upload' : 'Recorded Video Upload (max 2GB)'}
                 </label>
                 <label
                   className={`w-full px-3 py-2 rounded-xl border border-dashed text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${

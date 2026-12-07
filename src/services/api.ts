@@ -763,6 +763,111 @@ export async function fetchCustomMedia(): Promise<{
   }
 }
 
+export interface BackupPlayerRecord {
+  id?: string;
+  name: string;
+  originalName?: string;
+  teamCode: string;
+  role?: string;
+  imageUrl: string;
+  imageDataUrl?: string;
+  updatedAt?: number;
+}
+
+export interface BackupTeamRecord {
+  id?: string;
+  code: string;
+  name: string;
+  logoUrl: string;
+  imageDataUrl?: string;
+  updatedAt?: number;
+}
+
+export async function fetchAdminMediaBackup(
+  adminPin: string,
+  includeFiles = true
+): Promise<{
+  exportedAt: number;
+  players: BackupPlayerRecord[];
+  teams: BackupTeamRecord[];
+}> {
+  const res = await fetch(
+    buildApiUrl(`/api/admin/media/backup?includeFiles=${includeFiles ? '1' : '0'}`),
+    {
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        'x-admin-pin': adminPin
+      }
+    }
+  );
+  const json = await res.json();
+  if (!res.ok || !json?.success) {
+    throw new Error(json?.error || 'Failed to export server media backup');
+  }
+  return {
+    exportedAt: json.exportedAt || Date.now(),
+    players: Array.isArray(json.players) ? json.players : [],
+    teams: Array.isArray(json.teams) ? json.teams : []
+  };
+}
+
+export async function restoreAdminMediaBackup(
+  payload: {
+    players: Array<{ name: string; teamCode?: string; role?: string; imageUrl?: string; imageDataUrl?: string }>;
+    teams: Array<{ code: string; name?: string; logoUrl?: string; imageDataUrl?: string }>;
+  },
+  adminPin: string
+): Promise<{
+  success: boolean;
+  restoredCount: number;
+  restoredTeamCount: number;
+  restoredPlayers: Array<{ name: string; teamCode: string; role?: string; imageUrl: string }>;
+  restoredTeams: Array<{ code: string; name: string; logoUrl: string }>;
+}> {
+  const res = await fetch(buildApiUrl('/api/admin/media/restore'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'x-admin-pin': adminPin
+    },
+    body: JSON.stringify({ ...payload, adminPin })
+  });
+  const json = await res.json();
+  if (!res.ok || !json?.success) {
+    throw new Error(json?.error || 'Failed to restore media backup');
+  }
+  return json;
+}
+
+export async function autoFetchFreePlayerPhotos(
+  players: Array<{ name: string; teamCode?: string }>,
+  adminPin: string,
+  autoSave = true
+): Promise<{
+  success: boolean;
+  checkedCount: number;
+  foundCount: number;
+  newlySavedCount: number;
+  results: Array<{ name: string; teamCode: string; found: boolean; imageUrl?: string; source?: string }>;
+}> {
+  const res = await fetch(buildApiUrl('/api/admin/players/auto-fetch'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'x-admin-pin': adminPin
+    },
+    body: JSON.stringify({ players, autoSave, adminPin })
+  });
+  const json = await res.json();
+  if (!res.ok || !json?.success) {
+    throw new Error(json?.error || 'Failed to auto-fetch player photos');
+  }
+  return json;
+}
+
 export type MediaUploadStage =
   | 'validation'
   | 'firebase_storage'
@@ -800,7 +905,7 @@ export interface VideoMediaValidationResult {
   safeMimeType: string;
 }
 
-const MAX_VIDEO_UPLOAD_BYTES = 60 * 1024 * 1024;
+const MAX_VIDEO_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
 const SUPPORTED_VIDEO_EXTS = new Set([
   'mp4',
   'webm',
@@ -954,7 +1059,7 @@ export function validateVideoMediaFile(
     return {
       valid: false,
       code: 'FILE_TOO_LARGE',
-      error: `Video file "${resolvedName}" (${sizeMb} MB) exceeds the 60.00 MB upload limit.`,
+      error: `Video file "${resolvedName}" (${sizeMb} MB) exceeds the 2 GB upload limit.`,
       fileName: resolvedName,
       fileSizeBytes: sizeBytes,
       fileSizeMb: sizeMb,
@@ -2557,6 +2662,74 @@ export function logAppDownloadIntent(payload: AppDownloadIntentPayload): void {
   } catch {
     // Never obstruct file download if analytics fails
   }
+}
+
+export interface ApkDownloadEventRecord {
+  id: string;
+  elementId: string;
+  variant: string;
+  action: 'apk_download' | 'pwa_install' | 'install_modal';
+  fileUrl: string;
+  version: string;
+  siteName: string;
+  pagePath: string;
+  userAgent: string;
+  timestamp: number;
+}
+
+export interface ApkDownloadDailyStat {
+  date: string;
+  apkDownloads: number;
+  pwaInstalls: number;
+}
+
+export interface ApkDownloadAnalyticsSummary {
+  success: boolean;
+  totalClicks: number;
+  totalApkDownloads: number;
+  appApkDownloads: number;
+  gameApkDownloads: number;
+  directApkDownloads: number;
+  pwaInstalls: number;
+  modalOpens: number;
+  todayApkDownloads: number;
+  todayPwaInstalls: number;
+  last7Days: ApkDownloadDailyStat[];
+  fileCounts: Record<string, number>;
+  recentEvents: ApkDownloadEventRecord[];
+  updatedAt: number;
+}
+
+export async function fetchApkDownloadAnalytics(
+  adminPin: string
+): Promise<ApkDownloadAnalyticsSummary> {
+  const res = await fetch(buildApiUrl('/api/admin/analytics/downloads'), {
+    headers: { 'x-admin-pin': adminPin },
+    cache: 'no-store'
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(json?.error || `Failed to load download counter (HTTP ${res.status})`);
+  }
+  return json as ApkDownloadAnalyticsSummary;
+}
+
+export async function resetApkDownloadAnalytics(
+  adminPin: string
+): Promise<ApkDownloadAnalyticsSummary> {
+  const res = await fetch(buildApiUrl('/api/admin/analytics/downloads/reset'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-admin-pin': adminPin
+    },
+    body: JSON.stringify({})
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(json?.error || `Failed to reset download counter (HTTP ${res.status})`);
+  }
+  return json as ApkDownloadAnalyticsSummary;
 }
 
 export interface ApkUrlVerifyResult {

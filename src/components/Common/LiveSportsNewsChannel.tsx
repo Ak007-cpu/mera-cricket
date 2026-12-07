@@ -410,7 +410,7 @@ export const LiveSportsNewsChannel: React.FC<LiveSportsNewsChannelProps> = ({
 
   const currentSlide = slides[activeIndex] || null;
   const tickerText = useMemo(() => {
-    if (slides.length === 0) return 'LIVE CRICKET SPORTS NEWS DESK • STAY TUNED FOR LATEST MATCH UPDATES & HEADLINES';
+    if (slides.length === 0) return 'HD LIVE CRICKET NEWS • STAY TUNED FOR LATEST MATCH UPDATES & HEADLINES';
     return slides
       .map((s) => `${s.isBreaking ? '[BREAKING] ' : ''}${s.title}`)
       .join('   •   ');
@@ -566,7 +566,7 @@ export const LiveSportsNewsChannel: React.FC<LiveSportsNewsChannelProps> = ({
             <span>SPORTS NEWS</span>
           </span>
           <span className="text-[11px] font-bold text-sky-300 truncate">
-            {currentSlide ? currentSlide.source : 'Cricket News Desk'}
+            {currentSlide ? currentSlide.source : 'HD Live Cricket News'}
           </span>
         </div>
 

@@ -31,8 +31,10 @@ import {
   ManagedSlotKey,
   normalizePublisherId
 } from '../../utils/adsense';
+import { ApkDownloadCounterCard } from './ApkDownloadCounterCard';
 
 interface StudioMonetizationAnalyticsPanelProps {
+  adminPin?: string;
   initialMonetization: MonetizationConfig | null;
   viewerBaseline?: number;
   onOpenMonetizationSettings?: () => void;
@@ -119,6 +121,7 @@ const AnalyticsTooltip: React.FC<CustomTooltipProps> = ({ active, payload, testM
 };
 
 export const StudioMonetizationAnalyticsPanel: React.FC<StudioMonetizationAnalyticsPanelProps> = ({
+  adminPin,
   initialMonetization,
   viewerBaseline = 0,
   onOpenMonetizationSettings
@@ -536,6 +539,7 @@ export const StudioMonetizationAnalyticsPanel: React.FC<StudioMonetizationAnalyt
           </table>
         </div>
       </div>
+          {adminPin && <ApkDownloadCounterCard adminPin={adminPin} />}
         </>
       )}
     </div>

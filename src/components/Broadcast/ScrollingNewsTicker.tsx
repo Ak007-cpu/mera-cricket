@@ -175,7 +175,7 @@ export const ScrollingNewsTicker: React.FC<ScrollingNewsTickerProps> = ({
       return [
         {
           id: 'manual_empty_fallback',
-          tag: 'News Desk',
+          tag: 'HD Live Cricket News',
           isBreaking: false,
           isManual: true,
           englishText: `${companyName} Breaking Wire Ready — Edit manual ticker text in Studio Admin`,
@@ -200,7 +200,7 @@ export const ScrollingNewsTicker: React.FC<ScrollingNewsTickerProps> = ({
     return [
       {
         id: 'ai_standby',
-        tag: 'News Desk',
+        tag: 'HD Live Cricket News',
         isBreaking: false,
         isManual: false,
         englishText: `${companyName} Verified Sports Wire — Latest breaking cricket & sports updates appear automatically`,
@@ -228,7 +228,7 @@ export const ScrollingNewsTicker: React.FC<ScrollingNewsTickerProps> = ({
       ? 'Studio Alert'
       : hasBreaking
       ? 'Breaking News'
-      : 'AI News Desk';
+      : 'HD Live Cricket News';
 
   const handleCycleSpeed = () => {
     const order: Array<'slow' | 'normal' | 'fast'> = ['slow', 'normal', 'fast'];
@@ -321,7 +321,7 @@ export const ScrollingNewsTicker: React.FC<ScrollingNewsTickerProps> = ({
       >
         {/* Left Broadcast Breaking / Channel Cue */}
         <div
-          className={`h-full px-3 flex items-center gap-2 text-xs font-black uppercase tracking-wider shrink-0 border-r border-slate-300 dark:border-slate-700/80 ${
+          className={`h-full px-2.5 sm:px-3 flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-xs font-black uppercase tracking-wider shrink-0 border-r border-slate-300 dark:border-slate-700/80 ${
             hasBreaking
               ? 'bg-rose-600 text-white'
               : 'bg-emerald-700 dark:bg-emerald-600 text-white'

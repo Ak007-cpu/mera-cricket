@@ -304,7 +304,7 @@ export const NewsPage: React.FC<NewsPageProps> = ({
       <div className="bg-white/70 dark:bg-slate-950/70 border-t border-slate-300 dark:border-slate-800 py-3 px-4 sm:px-6">
         <SiteFooter
           siteName={siteName}
-          subtitle="News Desk"
+          subtitle="HD Live Cricket News"
           maxWidthClass="max-w-5xl"
           onOpenLegalPage={onOpenLegalPage}
         />

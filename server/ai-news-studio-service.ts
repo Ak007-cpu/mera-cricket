@@ -658,7 +658,8 @@ class AiNewsStudioService {
       const mergedConfig = this.mergeConfig(parsed.config);
       if (
         typeof parsed.config?.companyName === 'string' &&
-        parsed.config.companyName.trim().toUpperCase() === 'DATA VAULT SPORTS HD'
+        (parsed.config.companyName.trim().toUpperCase() === 'DATA VAULT SPORTS HD' ||
+          parsed.config.companyName.trim().toUpperCase() === 'ADVERTISEMENT MACHINE')
       ) {
         mergedConfig.companyName = 'ADVERTISEMENT SCREEN';
         shouldSaveNormalized = true;

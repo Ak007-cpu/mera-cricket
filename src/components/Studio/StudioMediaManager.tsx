@@ -9,14 +9,19 @@ import {
   uploadPlayerPhoto,
   uploadTeamFlag,
   fetchCustomMedia,
-  editMatchDetails
+  editMatchDetails,
+  fetchAdminMediaBackup,
+  restoreAdminMediaBackup,
+  autoFetchFreePlayerPhotos
 } from '../../services/api';
 import {
-  compressImageFile,
   saveStoredPlayerPhoto,
   getStoredPlayerPhoto,
   saveStoredTeamFlag,
-  getStoredTeamFlag
+  getStoredTeamFlag,
+  listStoredPlayerPhotos,
+  listStoredTeamFlags,
+  dataUrlToBlob
 } from '../../utils/mediaStorage';
 import { useContent } from '../../context/ContentContext';
 import {
@@ -27,7 +32,7 @@ import {
   saveManagedTeamToFirestore,
   uploadImageAsset
 } from '../../services/firebaseContentService';
-import { normalizePlayerName } from '../../data/playersRegistry';
+import { normalizePlayerName, normalizeTeamCode } from '../../data/playersRegistry';
 import { PlayerAvatar } from '../PlayerAvatar';
 import { TeamFlag } from '../TeamFlag';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
@@ -40,7 +45,12 @@ import {
   CheckCircle2,
   AlertTriangle,
   Save,
-  Trash2
+  Trash2,
+  Download,
+  RotateCcw,
+  FolderUp,
+  Sparkles,
+  X
 } from 'lucide-react';
 
 interface StudioMediaManagerProps {
@@ -64,6 +74,60 @@ interface PlayerEntry {
 }
 
 const ROLES: PlayerRole[] = ['Batter', 'Bowler', 'All-rounder', 'Wicketkeeper'];
+
+const KNOWN_TEAM_PREFIXES = new Set([
+  'PAK', 'IND', 'AUS', 'ENG', 'NZ', 'SA', 'RSA', 'SL', 'BAN', 'WI', 'AFG',
+  'IRE', 'ZIM', 'NED', 'SCO', 'USA', 'UAE', 'NEP', 'OMA', 'CAN', 'NAM',
+  'CSK', 'MI', 'RCB', 'KKR', 'SRH', 'RR', 'DC', 'PBKS', 'GT', 'LSG',
+  'LQ', 'KK', 'IU', 'PZ', 'MS', 'QG', 'SIX', 'HEA', 'STR', 'THU', 'REN', 'STA', 'HUR'
+]);
+
+interface BulkPlayerQueueItem {
+  queueId: string;
+  file: File;
+  previewUrl: string;
+  name: string;
+  teamCode: string;
+  role: PlayerRole;
+}
+
+function toTitleCaseName(raw: string): string {
+  return raw
+    .split(' ')
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+    .join(' ');
+}
+
+function parseFilenameToPlayer(
+  filename: string,
+  defaultTeam: string
+): { name: string; teamCode: string } {
+  const base = filename.replace(/\.[^/.]+$/, '').trim();
+  const parenTeam = base.match(/\(([A-Za-z]{2,5})\)\s*$/);
+  let extractedTeam = (defaultTeam || 'CRX').trim().toUpperCase() || 'CRX';
+  let namePart = base;
+
+  if (parenTeam) {
+    extractedTeam = normalizeTeamCode(parenTeam[1]) || parenTeam[1].toUpperCase();
+    namePart = base.slice(0, parenTeam.index).trim();
+  }
+
+  namePart = namePart
+    .replace(/\(\d+\)\s*$/g, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const words = namePart.split(' ').filter(Boolean);
+  if (words.length >= 2 && KNOWN_TEAM_PREFIXES.has(words[0].toUpperCase())) {
+    extractedTeam = normalizeTeamCode(words[0]) || words[0].toUpperCase();
+    namePart = words.slice(1).join(' ');
+  }
+
+  const finalName = toTitleCaseName(namePart) || 'Player';
+  return { name: finalName, teamCode: extractedTeam };
+}
 
 export const StudioMediaManager: React.FC<StudioMediaManagerProps> = ({
   match,
@@ -112,6 +176,19 @@ export const StudioMediaManager: React.FC<StudioMediaManagerProps> = ({
 
   const [serverCustomPlayers, setServerCustomPlayers] = useState<Record<string, string>>({});
 
+  // Bulk multi-player upload & backup state
+  const [bulkDefaultTeam, setBulkDefaultTeam] = useState('PAK');
+  const [bulkDefaultRole, setBulkDefaultRole] = useState<PlayerRole>('Batter');
+  const [bulkQueue, setBulkQueue] = useState<BulkPlayerQueueItem[]>([]);
+  const [isDragOverBulk, setIsDragOverBulk] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{
+    active: boolean;
+    mode: 'upload' | 'restore' | 'autofetch' | 'export';
+    done: number;
+    total: number;
+    label: string;
+  } | null>(null);
+
   // Confirm delete modal target
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'player'; item: PlayerEntry }
@@ -124,6 +201,19 @@ export const StudioMediaManager: React.FC<StudioMediaManagerProps> = ({
     fetchCustomMedia().then((res) => {
       setServerCustomPlayers(res.players || {});
     });
+  }, []);
+
+  const bulkQueueRef = React.useRef<BulkPlayerQueueItem[]>([]);
+  bulkQueueRef.current = bulkQueue;
+
+  useEffect(() => {
+    return () => {
+      bulkQueueRef.current.forEach((item) => {
+        try {
+          URL.revokeObjectURL(item.previewUrl);
+        } catch {}
+      });
+    };
   }, []);
 
   useEffect(() => {
@@ -225,14 +315,16 @@ export const StudioMediaManager: React.FC<StudioMediaManagerProps> = ({
       });
     }
 
-    Object.entries(serverCustomPlayers).forEach(([k, url]) => {
-      if (k.includes(':')) {
-        const [tCode, pName] = k.split(':');
-        addPlayer(pName, tCode, `${tCode} Custom`, 'player', url, undefined, undefined, true);
-      } else {
-        addPlayer(k, 'CRX', 'Custom Saved', 'player', url, undefined, undefined, true);
-      }
-    });
+    Object.entries(serverCustomPlayers)
+      .sort(([a], [b]) => (a.includes(':') ? 0 : 1) - (b.includes(':') ? 0 : 1))
+      .forEach(([k, url]) => {
+        if (k.includes(':')) {
+          const [tCode, pName] = k.split(':');
+          addPlayer(pName, tCode, `${tCode} Custom`, 'player', url, undefined, undefined, true);
+        } else {
+          addPlayer(k, 'CRX', 'Custom Saved', 'player', url, undefined, undefined, true);
+        }
+      });
 
     // Apply Firestore managed profiles (source of truth for name, role, photo)
     cloudPlayers.forEach((cp) => {
@@ -632,6 +724,477 @@ export const StudioMediaManager: React.FC<StudioMediaManagerProps> = ({
     }
   };
 
+  const enqueueBulkFiles = (fileList: FileList | File[]) => {
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      setFeedback({ text: 'Sirf image files (PNG, JPG, WEBP) select karein.', type: 'error' });
+      return;
+    }
+    const added: BulkPlayerQueueItem[] = files.map((file, idx) => {
+      const parsed = parseFilenameToPlayer(file.name, bulkDefaultTeam);
+      return {
+        queueId: `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+        name: parsed.name,
+        teamCode: parsed.teamCode,
+        role: bulkDefaultRole
+      };
+    });
+    setBulkQueue((prev) => [...prev, ...added]);
+    setFeedback(null);
+  };
+
+  const removeBulkQueueItem = (queueId: string) => {
+    setBulkQueue((prev) => {
+      const target = prev.find((x) => x.queueId === queueId);
+      if (target) {
+        try {
+          URL.revokeObjectURL(target.previewUrl);
+        } catch {}
+      }
+      return prev.filter((x) => x.queueId !== queueId);
+    });
+  };
+
+  const clearBulkQueue = () => {
+    setBulkQueue((prev) => {
+      prev.forEach((x) => {
+        try {
+          URL.revokeObjectURL(x.previewUrl);
+        } catch {}
+      });
+      return [];
+    });
+  };
+
+  const handleBulkUploadAll = async () => {
+    if (bulkQueue.length === 0) return;
+    setFeedback(null);
+    const items = [...bulkQueue];
+    let successCount = 0;
+    let firebaseCount = 0;
+    const failedNames: string[] = [];
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const cleanName = item.name.trim() || 'Player';
+      const tCode = (item.teamCode || 'CRX').trim().toUpperCase() || 'CRX';
+      const cleanKey = normalizePlayerName(cleanName);
+      const existingMatch = allPlayers.find(
+        (p) =>
+          p.key === cleanKey &&
+          (p.teamCode === tCode || p.teamCode === 'CRX' || tCode === 'CRX')
+      );
+      const docId =
+        existingMatch?.id || sanitizeFirestoreId(`${tCode}_${cleanKey || cleanName}`, 'player');
+
+      setBulkProgress({
+        active: true,
+        mode: 'upload',
+        done: i,
+        total: items.length,
+        label: `Uploading ${cleanName} (${tCode})...`
+      });
+
+      try {
+        const uploaded = await uploadImageAsset(item.file, 'players', docId, adminPin, 300);
+        const backupImg = uploaded.url.startsWith('data:')
+          ? uploaded.dataUrl
+          : uploaded.url;
+
+        saveStoredPlayerPhoto(cleanName, tCode, backupImg);
+
+        await uploadPlayerPhoto(
+          {
+            role: existingMatch?.apiRole || 'player',
+            imageDataUrl: uploaded.url.startsWith('data:') ? uploaded.dataUrl : undefined,
+            imageUrl: uploaded.url.startsWith('data:') ? '' : uploaded.url,
+            playerName: cleanName,
+            teamCode: tCode
+          },
+          adminPin
+        );
+
+        const profile: ManagedPlayerProfile = {
+          id: docId,
+          name: cleanName,
+          originalName: existingMatch?.originalName || cleanName,
+          role: item.role,
+          teamCode: tCode,
+          imageUrl:
+            uploaded.url && !uploaded.url.startsWith('data:')
+              ? uploaded.url
+              : existingMatch?.imageUrl || '',
+          updatedAt: Date.now()
+        };
+        upsertBackupPlayer(profile);
+
+        if (isFirebaseAdmin) {
+          await saveManagedPlayerToFirestore(profile);
+          if (uploaded.storedInFirebase) firebaseCount++;
+        }
+
+        setServerCustomPlayers((prev) => ({
+          ...prev,
+          [`${tCode}:${cleanKey}`]: backupImg
+        }));
+
+        successCount++;
+        removeBulkQueueItem(item.queueId);
+      } catch (err) {
+        console.warn(`Bulk upload failed for ${cleanName}:`, err);
+        failedNames.push(cleanName);
+      }
+    }
+
+    setBulkProgress(null);
+    onRefresh();
+    if (failedNames.length === 0) {
+      setFeedback({
+        text: `${successCount} player photos successfully upload & save ho gayin${
+          firebaseCount > 0 ? ` (${firebaseCount} Firebase Cloud mein synced)` : ''
+        }! Ab har live match mein naam ke hisaab se khud set hongi.`,
+        type: 'success'
+      });
+    } else {
+      setFeedback({
+        text: `${successCount} upload huin, ${failedNames.length} fail huin (${failedNames.join(', ')}).`,
+        type: 'error'
+      });
+    }
+  };
+
+  const handleExportFullBackup = async () => {
+    setFeedback(null);
+    setBulkProgress({
+      active: true,
+      mode: 'export',
+      done: 0,
+      total: 1,
+      label: 'Server aur Cloud backup tayyar ho raha hai...'
+    });
+    try {
+      const serverBackup = await fetchAdminMediaBackup(adminPin, true);
+      const localPlayers = listStoredPlayerPhotos();
+      const localTeams = listStoredTeamFlags();
+
+      const mergedPlayersMap = new Map<
+        string,
+        {
+          id?: string;
+          name: string;
+          originalName?: string;
+          teamCode: string;
+          role: PlayerRole;
+          imageUrl: string;
+          imageDataUrl?: string;
+        }
+      >();
+
+      const addBackupPlayer = (entry: {
+        id?: string;
+        name: string;
+        originalName?: string;
+        teamCode?: string;
+        role?: string;
+        imageUrl?: string;
+        imageDataUrl?: string;
+      }) => {
+        const cleanName = (entry.name || '').trim();
+        const norm = normalizePlayerName(cleanName);
+        if (!norm) return;
+        const tCode = (entry.teamCode || 'CRX').trim().toUpperCase() || 'CRX';
+        const key = `${tCode}:${norm}`;
+        const fallbackKey = `CRX:${norm}`;
+        const prev = mergedPlayersMap.get(key) || mergedPlayersMap.get(fallbackKey);
+        if (tCode !== 'CRX' && mergedPlayersMap.has(fallbackKey)) {
+          mergedPlayersMap.delete(fallbackKey);
+        }
+        const img = (entry.imageUrl || '').trim();
+        const dataUrl = entry.imageDataUrl || (img.startsWith('data:') ? img : undefined);
+        mergedPlayersMap.set(key, {
+          id: entry.id || prev?.id,
+          name: cleanName || prev?.name || norm,
+          originalName: entry.originalName || prev?.originalName || cleanName,
+          teamCode: tCode !== 'CRX' ? tCode : prev?.teamCode || 'CRX',
+          role: ROLES.includes(entry.role as PlayerRole)
+            ? (entry.role as PlayerRole)
+            : prev?.role || 'Batter',
+          imageUrl: img && !img.startsWith('data:') ? img : prev?.imageUrl || '',
+          imageDataUrl: dataUrl || prev?.imageDataUrl
+        });
+      };
+
+      Object.entries(localPlayers)
+        .sort(([a], [b]) => (a.includes(':') ? 0 : 1) - (b.includes(':') ? 0 : 1))
+        .forEach(([k, url]) => {
+          if (!url) return;
+          if (k.includes(':')) {
+            const [t, n] = k.split(':');
+            addBackupPlayer({ name: toTitleCaseName(n), teamCode: t, imageUrl: url });
+          } else {
+            addBackupPlayer({ name: toTitleCaseName(k), teamCode: 'CRX', imageUrl: url });
+          }
+        });
+
+      serverBackup.players.forEach((sp) => {
+        addBackupPlayer({
+          name: toTitleCaseName(sp.name),
+          teamCode: sp.teamCode,
+          imageUrl: sp.imageUrl,
+          imageDataUrl: sp.imageDataUrl
+        });
+      });
+
+      cloudPlayers.forEach((cp) => {
+        addBackupPlayer({
+          id: cp.id,
+          name: cp.name,
+          originalName: cp.originalName,
+          teamCode: cp.teamCode,
+          role: cp.role,
+          imageUrl: cp.imageUrl
+        });
+      });
+
+      const mergedTeamsMap = new Map<
+        string,
+        { id?: string; code: string; name: string; logoUrl: string; imageDataUrl?: string }
+      >();
+
+      Object.entries(localTeams).forEach(([k, url]) => {
+        if (!url || k.length > 12) return;
+        const code = k.toUpperCase();
+        mergedTeamsMap.set(code, {
+          code,
+          name: code,
+          logoUrl: url.startsWith('data:') ? '' : url,
+          imageDataUrl: url.startsWith('data:') ? url : undefined
+        });
+      });
+
+      serverBackup.teams.forEach((st) => {
+        const code = (st.code || '').toUpperCase();
+        if (!code) return;
+        const prev = mergedTeamsMap.get(code);
+        mergedTeamsMap.set(code, {
+          id: prev?.id,
+          code,
+          name: st.name || prev?.name || code,
+          logoUrl: st.logoUrl && !st.logoUrl.startsWith('data:') ? st.logoUrl : prev?.logoUrl || '',
+          imageDataUrl: st.imageDataUrl || prev?.imageDataUrl
+        });
+      });
+
+      cloudTeams.forEach((ct) => {
+        const code = (ct.code || '').toUpperCase();
+        if (!code) return;
+        const prev = mergedTeamsMap.get(code);
+        mergedTeamsMap.set(code, {
+          id: ct.id,
+          code,
+          name: ct.name || prev?.name || code,
+          logoUrl: ct.logoUrl || prev?.logoUrl || '',
+          imageDataUrl: prev?.imageDataUrl
+        });
+      });
+
+      const payload = {
+        version: 1,
+        app: 'Live Cricket HD',
+        exportedAt: new Date().toISOString(),
+        players: Array.from(mergedPlayersMap.values()),
+        teams: Array.from(mergedTeamsMap.values())
+      };
+
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const downloadUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = `cricket-players-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 1500);
+
+      setFeedback({
+        text: `Full backup download ho gaya (${payload.players.length} players, ${payload.teams.length} teams)!`,
+        type: 'success'
+      });
+    } catch (err: any) {
+      setFeedback({ text: err?.message || 'Backup export failed', type: 'error' });
+    } finally {
+      setBulkProgress(null);
+    }
+  };
+
+  const handleImportFullBackup = async (file?: File) => {
+    if (!file) return;
+    setFeedback(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const rawPlayers: any[] = Array.isArray(parsed?.players) ? parsed.players : [];
+      const rawTeams: any[] = Array.isArray(parsed?.teams) ? parsed.teams : [];
+      if (rawPlayers.length === 0 && rawTeams.length === 0) {
+        setFeedback({ text: 'Backup file mein koi valid player ya team record nahi mila.', type: 'error' });
+        return;
+      }
+
+      const CHUNK = 25;
+      let totalRestoredPlayers = 0;
+      let totalRestoredTeams = 0;
+
+      for (let i = 0; i < Math.max(1, rawPlayers.length); i += CHUNK) {
+        const playerSlice = rawPlayers.slice(i, i + CHUNK);
+        const teamSlice = i === 0 ? rawTeams : [];
+        setBulkProgress({
+          active: true,
+          mode: 'restore',
+          done: i,
+          total: rawPlayers.length || 1,
+          label: `Restoring backup (${Math.min(i + playerSlice.length, rawPlayers.length)} / ${rawPlayers.length} players)...`
+        });
+
+        const res = await restoreAdminMediaBackup(
+          { players: playerSlice, teams: teamSlice },
+          adminPin
+        );
+        totalRestoredPlayers += res.restoredCount;
+        totalRestoredTeams += res.restoredTeamCount;
+
+        for (let j = 0; j < res.restoredPlayers.length; j++) {
+          const rp = res.restoredPlayers[j];
+          const srcItem = playerSlice[j];
+          let finalCloudUrl = rp.imageUrl;
+
+          // If signed into Firebase Admin and item only had local dataUrl or server path, upload to Firebase Storage too
+          if (
+            isFirebaseAdmin &&
+            (!finalCloudUrl.startsWith('https://') || finalCloudUrl.startsWith('/api/player/uploaded/')) &&
+            srcItem?.imageDataUrl?.startsWith('data:image/')
+          ) {
+            try {
+              const blob = dataUrlToBlob(srcItem.imageDataUrl);
+              const f = new File([blob], `${rp.name}.jpg`, { type: blob.type || 'image/jpeg' });
+              const docId = sanitizeFirestoreId(`${rp.teamCode}_${rp.name}`, 'player');
+              const uploaded = await uploadImageAsset(f, 'players', docId, adminPin, 300);
+              if (uploaded.storedInFirebase) {
+                finalCloudUrl = uploaded.url;
+              }
+            } catch {}
+          }
+
+          saveStoredPlayerPhoto(rp.name, rp.teamCode, finalCloudUrl);
+          const cleanNorm = normalizePlayerName(rp.name);
+          setServerCustomPlayers((prev) => ({
+            ...prev,
+            [`${rp.teamCode}:${cleanNorm}`]: finalCloudUrl
+          }));
+          const docId = sanitizeFirestoreId(srcItem?.id || `${rp.teamCode}_${cleanNorm}`, 'player');
+          const profile: ManagedPlayerProfile = {
+            id: docId,
+            name: rp.name,
+            originalName: srcItem?.originalName || rp.name,
+            role: ROLES.includes(rp.role as PlayerRole) ? (rp.role as PlayerRole) : 'Batter',
+            teamCode: rp.teamCode,
+            imageUrl: finalCloudUrl.startsWith('data:') ? '' : finalCloudUrl,
+            updatedAt: Date.now()
+          };
+          upsertBackupPlayer(profile);
+          if (isFirebaseAdmin) {
+            await saveManagedPlayerToFirestore(profile);
+          }
+        }
+
+        for (const rt of res.restoredTeams) {
+          saveStoredTeamFlag(rt.code, rt.name, rt.logoUrl);
+          const tId = sanitizeFirestoreId(`team_${rt.code}`, 'team');
+          const tProfile: ManagedTeamProfile = {
+            id: tId,
+            code: rt.code,
+            name: rt.name,
+            logoUrl: rt.logoUrl.startsWith('data:') ? '' : rt.logoUrl,
+            updatedAt: Date.now()
+          };
+          upsertBackupTeam(tProfile);
+          if (isFirebaseAdmin) {
+            await saveManagedTeamToFirestore(tProfile);
+          }
+        }
+      }
+
+      onRefresh();
+      setFeedback({
+        text: `Backup successfully restore ho gaya (${totalRestoredPlayers} players, ${totalRestoredTeams} teams)!`,
+        type: 'success'
+      });
+    } catch (err: any) {
+      setFeedback({ text: err?.message || 'Backup restore failed', type: 'error' });
+    } finally {
+      setBulkProgress(null);
+    }
+  };
+
+  const handleAutoFetchMissingPhotos = async () => {
+    const missing = allPlayers
+      .filter((p) => !p.imageUrl || p.imageUrl.startsWith('/api/player/photo?'))
+      .map((p) => ({ name: p.name, teamCode: p.teamCode }));
+
+    if (missing.length === 0) {
+      setFeedback({ text: 'Maujooda sab players ke paas pehle se photo saved hai.', type: 'success' });
+      return;
+    }
+
+    setFeedback(null);
+    setBulkProgress({
+      active: true,
+      mode: 'autofetch',
+      done: 0,
+      total: missing.length,
+      label: `Free API (Wikimedia / CREX) se ${missing.length} players ki photos dhundi ja rahi hain...`
+    });
+    try {
+      const res = await autoFetchFreePlayerPhotos(missing, adminPin, true);
+      const updatedMap: Record<string, string> = {};
+      for (const item of res.results) {
+        if (item.found && item.imageUrl) {
+          const cleanNorm = normalizePlayerName(item.name);
+          saveStoredPlayerPhoto(item.name, item.teamCode, item.imageUrl);
+          updatedMap[`${item.teamCode}:${cleanNorm}`] = item.imageUrl;
+
+          const existing = allPlayers.find((p) => p.key === cleanNorm);
+          const profile: ManagedPlayerProfile = {
+            id: existing?.id || sanitizeFirestoreId(`${item.teamCode}_${cleanNorm}`, 'player'),
+            name: item.name,
+            originalName: existing?.originalName || item.name,
+            role: existing?.role || 'Batter',
+            teamCode: item.teamCode,
+            imageUrl: item.imageUrl,
+            updatedAt: Date.now()
+          };
+          upsertBackupPlayer(profile);
+          if (isFirebaseAdmin && item.imageUrl.startsWith('http')) {
+            await saveManagedPlayerToFirestore(profile);
+          }
+        }
+      }
+      if (Object.keys(updatedMap).length > 0) {
+        setServerCustomPlayers((prev) => ({ ...prev, ...updatedMap }));
+      }
+      onRefresh();
+      setFeedback({
+        text: `${res.checkedCount} players check huay: ${res.foundCount} ki free Wikimedia/CREX photos mil gayin aur save ho gayin! Baqi missing players ki photo aap Bulk Upload se daal sakte hain.`,
+        type: 'success'
+      });
+    } catch (err: any) {
+      setFeedback({ text: err?.message || 'Auto-fetch failed', type: 'error' });
+    } finally {
+      setBulkProgress(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {feedback && (
@@ -918,6 +1481,248 @@ export const StudioMediaManager: React.FC<StudioMediaManagerProps> = ({
               className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500"
             />
           </div>
+        </div>
+
+        {/* Bulk Multi-Player Upload + Backup / Restore + Free Auto-Fetch */}
+        <div className="bg-slate-950/90 border border-sky-500/25 rounded-xl p-4 space-y-3.5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-lg bg-sky-500/15 text-sky-400 border border-sky-500/30">
+                <FolderUp className="w-4 h-4" />
+              </div>
+              <div>
+                <h4 className="text-xs font-black uppercase tracking-wider text-sky-300">
+                  Bulk Upload &amp; Full Backup (Auto Match By Player Name)
+                </h4>
+                <p className="text-[11px] text-slate-400">
+                  File ka naam player ke naam par rakhein (jaise <span className="font-mono text-slate-200">Babar Azam.png</span> ya <span className="font-mono text-slate-200">PAK_Shaheen Afridi.jpg</span>) aur ek saath upload karein.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={Boolean(bulkProgress?.active)}
+                onClick={handleAutoFetchMissingPhotos}
+                className="px-3 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 text-violet-200 border border-violet-500/40 text-[11px] font-bold flex items-center gap-1.5 disabled:opacity-50"
+                title="Free Wikimedia/Wikipedia aur CREX API se missing players ki photos auto-fetch karein"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-violet-400" />
+                <span>Auto-Fetch Free Photos</span>
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(bulkProgress?.active)}
+                onClick={handleExportFullBackup}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 text-[11px] font-bold flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Download Backup (.json)</span>
+              </button>
+              <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 text-amber-200 border border-amber-500/40 text-[11px] font-bold flex items-center gap-1.5">
+                <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                <span>Restore Backup</span>
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  disabled={Boolean(bulkProgress?.active)}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleImportFullBackup(f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
+          {bulkProgress?.active && (
+            <div className="bg-slate-900 border border-sky-500/40 rounded-lg p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-bold text-sky-300">{bulkProgress.label}</span>
+                <span className="font-mono text-slate-300">
+                  {bulkProgress.done}/{bulkProgress.total}
+                </span>
+              </div>
+              <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-sky-500 transition-all duration-300"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(8, Math.round((bulkProgress.done / Math.max(1, bulkProgress.total)) * 100))
+                    )}%`
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center text-xs">
+            <div className="sm:col-span-3">
+              <label className="text-[10px] text-slate-400 block mb-1">Default Team Code</label>
+              <input
+                type="text"
+                value={bulkDefaultTeam}
+                onChange={(e) => setBulkDefaultTeam(e.target.value.toUpperCase())}
+                placeholder="PAK, IND, AUS..."
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white font-mono"
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <label className="text-[10px] text-slate-400 block mb-1">Default Role</label>
+              <select
+                value={bulkDefaultRole}
+                onChange={(e) => setBulkDefaultRole(e.target.value as PlayerRole)}
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+              >
+                {ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-6">
+              <label className="text-[10px] text-slate-400 block mb-1">
+                Select Multiple Team Photos (PNG / JPG / WEBP)
+              </label>
+              <label
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragOverBulk(true);
+                }}
+                onDragLeave={() => setIsDragOverBulk(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragOverBulk(false);
+                  if (e.dataTransfer.files?.length) enqueueBulkFiles(e.dataTransfer.files);
+                }}
+                className={`cursor-pointer w-full px-3 py-1.5 rounded-lg border border-dashed flex items-center justify-center gap-2 font-bold transition-colors ${
+                  isDragOverBulk
+                    ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-600 text-slate-200'
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5 text-sky-400" />
+                <span>Choose Multiple Images or Drop Here</span>
+                <input
+                  type="file"
+                  multiple
+                  accept="image/*"
+                  className="hidden"
+                  disabled={Boolean(bulkProgress?.active)}
+                  onChange={(e) => {
+                    if (e.target.files?.length) enqueueBulkFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
+          {bulkQueue.length > 0 && (
+            <div className="space-y-2.5 pt-2 border-t border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-slate-300">
+                  Upload Queue ({bulkQueue.length} Players Ready — Naam check/edit karke Upload dabain)
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={Boolean(bulkProgress?.active)}
+                    onClick={clearBulkQueue}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold"
+                  >
+                    Clear All
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(bulkProgress?.active)}
+                    onClick={handleBulkUploadAll}
+                    className="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-black flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Upload &amp; Save All ({bulkQueue.length})</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-72 overflow-y-auto pr-1">
+                {bulkQueue.map((item) => (
+                  <div
+                    key={item.queueId}
+                    className="bg-slate-900 border border-slate-800 rounded-lg p-2 flex items-center gap-2"
+                  >
+                    <img
+                      src={item.previewUrl}
+                      alt={item.name}
+                      className="w-10 h-10 rounded-full object-cover border border-sky-500/40 shrink-0 bg-slate-950"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <input
+                        type="text"
+                        value={item.name}
+                        onChange={(e) =>
+                          setBulkQueue((prev) =>
+                            prev.map((q) =>
+                              q.queueId === item.queueId ? { ...q, name: e.target.value } : q
+                            )
+                          )
+                        }
+                        className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-0.5 text-[11px] font-bold text-white"
+                      />
+                      <div className="flex gap-1">
+                        <input
+                          type="text"
+                          value={item.teamCode}
+                          onChange={(e) =>
+                            setBulkQueue((prev) =>
+                              prev.map((q) =>
+                                q.queueId === item.queueId
+                                  ? { ...q, teamCode: e.target.value.toUpperCase() }
+                                  : q
+                              )
+                            )
+                          }
+                          className="w-14 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] font-mono text-sky-300"
+                        />
+                        <select
+                          value={item.role}
+                          onChange={(e) =>
+                            setBulkQueue((prev) =>
+                              prev.map((q) =>
+                                q.queueId === item.queueId
+                                  ? { ...q, role: e.target.value as PlayerRole }
+                                  : q
+                              )
+                            )
+                          }
+                          className="flex-1 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-slate-200"
+                        >
+                          {ROLES.map((r) => (
+                            <option key={r} value={r}>
+                              {r}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeBulkQueueItem(item.queueId)}
+                      className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-800"
+                      title="Remove from queue"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Add New Player Row */}

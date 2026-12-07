@@ -113,6 +113,7 @@ import { StudioSoundPanel } from './StudioSoundPanel';
 import { StudioAiNewsPanel } from './StudioAiNewsPanel';
 import { StudioScrollingTickerCard } from './StudioScrollingTickerCard';
 import { ApkUrlDiagnosticTool } from './ApkUrlDiagnosticTool';
+import { ApkDownloadCounterCard } from './ApkDownloadCounterCard';
 import { StudioNetworkMonitor } from './StudioNetworkMonitor';
 import { StudioUploadHistory } from './StudioUploadHistory';
 import { BatchQueueSummary, StudioBatchMediaUploader } from './StudioBatchMediaUploader';
@@ -2408,6 +2409,7 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
           }
         >
           <StudioMonetizationAnalyticsPanel
+            adminPin={adminPin}
             initialMonetization={mergeMonetization(siteSettings)}
             viewerBaseline={effectiveViewerStats.peak || effectiveViewerStats.total}
             onOpenMonetizationSettings={() => setAdminTab('monetization')}
@@ -2497,6 +2499,9 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
               </div>
             </div>
           </div>
+
+          {/* 0.45 Live APK Download Counter (Website, Game Banner & Direct Links) */}
+          <ApkDownloadCounterCard adminPin={adminPin} />
 
           {/* Website App Download Button & APK Upload/Link Control */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">

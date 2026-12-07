@@ -765,7 +765,7 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-1">
               <span
-                className={`font-score font-black tracking-wider uppercase text-white truncate ${
+                className={`font-score font-black tracking-wider uppercase bg-gradient-to-r from-emerald-300 via-cyan-300 via-amber-300 to-rose-400 bg-clip-text text-transparent drop-shadow-[0_1px_8px_rgba(56,189,248,0.35)] truncate ${
                   mobileCompact ? 'text-[10px]' : isCompactMode ? 'text-[11px] sm:text-xs' : 'text-xs sm:text-base'
                 }`}
               >
@@ -774,9 +774,9 @@ export const AiNewsStudioTV: React.FC<AiNewsStudioTVProps> = ({
               <span
                 className={`${
                   mobileCompact ? 'px-1 py-0 text-[8px]' : 'px-1.5 py-0.5 text-[9px]'
-                } rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-score font-black tracking-wider uppercase whitespace-nowrap shrink-0`}
+                } rounded bg-gradient-to-r from-emerald-400 via-cyan-400 to-amber-400 text-slate-950 font-score font-black tracking-wider uppercase whitespace-nowrap shrink-0`}
               >
-                AI STUDIO
+                HD
               </span>
             </div>
             <div className={`flex items-center gap-2 text-slate-300 ${mobileCompact ? 'text-[9px]' : 'text-[10px]'}`}>

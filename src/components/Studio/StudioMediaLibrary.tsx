@@ -588,7 +588,7 @@ export const StudioMediaLibrary: React.FC<StudioMediaLibraryProps> = ({
                 }`}
               >
                 <Upload className="w-4 h-4" />
-                <span>Upload Video File (max 60MB)</span>
+                <span>Upload Video File (max 2GB)</span>
               </button>
               <button
                 type="button"

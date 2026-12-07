@@ -110,9 +110,19 @@ export const LiveScoreAdvertisementBoard: React.FC<LiveScoreAdvertisementBoardPr
         }}
       />
 
-      {/* Top Studio Header Bar */}
-      <header className="relative z-20 flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-950/90 border-b border-white/10 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Top Studio Header Bar — HD Colorful Advertisement Screen */}
+      <header className="relative z-20 overflow-hidden flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 px-3 py-1.5 bg-gradient-to-r from-[#071535] via-[#0c1e4a] to-[#081738] border-b border-cyan-400/30 shrink-0">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 inset-x-0 h-[3px] bg-gradient-to-r from-emerald-400 via-cyan-400 via-amber-400 to-rose-500"
+        />
+        {animationsEnabled && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/10 to-transparent animate-hd-sweep"
+          />
+        )}
+        <div className="relative z-10 flex items-center gap-1.5 min-w-0 flex-wrap sm:flex-nowrap">
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-rose-600 text-white font-score text-[10px] font-black uppercase tracking-wider shrink-0 shadow-[0_0_12px_rgba(225,29,72,0.75)]">
             <span
               className={`w-1.5 h-1.5 rounded-full bg-white ${
@@ -121,12 +131,21 @@ export const LiveScoreAdvertisementBoard: React.FC<LiveScoreAdvertisementBoardPr
             />
             {condition.label}
           </span>
-          <span className="font-score text-[11px] font-black uppercase tracking-wider text-cyan-300 truncate">
+          <span className="px-1.5 py-0.5 rounded bg-gradient-to-r from-emerald-400 via-cyan-400 to-amber-400 text-slate-950 font-score text-[9px] font-black uppercase tracking-wider shrink-0 shadow-sm">
+            HD
+          </span>
+          <span className="font-score text-[11px] sm:text-xs font-black uppercase tracking-[0.08em] bg-gradient-to-r from-emerald-300 via-cyan-300 via-amber-300 to-rose-400 bg-clip-text text-transparent drop-shadow-[0_2px_10px_rgba(56,189,248,0.45)] whitespace-nowrap">
             ADVERTISEMENT SCREEN
+          </span>
+          <span aria-hidden="true" className="text-cyan-400/70 font-black text-xs shrink-0">
+            •
+          </span>
+          <span className="font-score text-[10px] sm:text-[11px] font-black uppercase tracking-wider bg-gradient-to-r from-amber-300 via-pink-400 to-cyan-300 bg-clip-text text-transparent whitespace-nowrap">
+            ADD YOUR AD HERE
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="relative z-10 flex items-center gap-1.5 shrink-0">
           <span className="px-1.5 py-0.5 rounded bg-amber-400/15 border border-amber-400/40 font-score text-[10px] font-extrabold text-amber-300 uppercase">
             {match.matchType || 'LIVE'}
           </span>
@@ -135,7 +154,7 @@ export const LiveScoreAdvertisementBoard: React.FC<LiveScoreAdvertisementBoardPr
               type="button"
               onClick={onSwitchToAdStudio}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 border border-white/20 text-[10px] font-score font-bold text-slate-100 transition-colors"
-              title="Switch to Sponsor / AI News Studio"
+              title="Switch to Sponsor / HD News Studio"
             >
               <Tv className="w-3 h-3 text-emerald-300" />
               <span>{adStudioLabel}</span>

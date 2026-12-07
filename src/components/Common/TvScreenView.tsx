@@ -588,12 +588,38 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
     >
       {/* TV Screen Outer Bezel with Subtle Studio Glow */}
       <div
-        className={`relative w-full ${
+        className={`relative w-full overflow-hidden ${
           embedded
             ? 'flex flex-col flex-1 rounded-2xl p-[5px]'
             : 'rounded-2xl sm:rounded-3xl p-[5px] sm:p-[8px]'
-        } bg-gradient-to-b from-[#161e2e] via-[#070b14] to-[#03050a] border border-white/15 shadow-[0_0_52px_rgba(56,189,248,0.18),0_22px_54px_rgba(0,0,0,0.88)]`}
+        } bg-gradient-to-b from-[#161e2e] via-[#070b14] to-[#03050a] border border-cyan-400/25 shadow-[0_0_52px_rgba(56,189,248,0.18),0_22px_54px_rgba(0,0,0,0.88)]`}
       >
+        {!isObs && (
+          <div className="relative px-2.5 pt-1 pb-1.5 flex items-center justify-between gap-2 shrink-0">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 inset-x-1 h-[2.5px] rounded-full bg-gradient-to-r from-emerald-400 via-cyan-400 via-amber-400 to-rose-500"
+            />
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="px-1.5 py-0.5 rounded bg-gradient-to-r from-rose-500 via-amber-400 to-emerald-400 text-slate-950 font-score text-[9px] font-black uppercase tracking-wider shrink-0 shadow-sm">
+                HD
+              </span>
+              <span className="font-score text-[11px] sm:text-xs font-black uppercase tracking-[0.1em] bg-gradient-to-r from-emerald-300 via-cyan-300 via-amber-300 to-rose-400 bg-clip-text text-transparent drop-shadow-[0_1px_10px_rgba(56,189,248,0.45)] truncate">
+                ADVERTISEMENT SCREEN
+              </span>
+              <span aria-hidden="true" className="text-cyan-400/70 font-black text-xs shrink-0">
+                •
+              </span>
+              <span className="font-score text-[10px] sm:text-xs font-black uppercase tracking-wider bg-gradient-to-r from-amber-300 via-pink-400 to-cyan-300 bg-clip-text text-transparent whitespace-nowrap shrink-0">
+                ADD YOUR AD HERE
+              </span>
+            </div>
+            <span className="hidden sm:inline font-score text-[10px] font-black uppercase tracking-widest bg-gradient-to-r from-amber-300 via-pink-400 to-cyan-300 bg-clip-text text-transparent shrink-0">
+              FULL HD
+            </span>
+          </div>
+        )}
+
         {/* Inner Display Panel */}
         <div
           className={`relative w-full overflow-hidden rounded-xl sm:rounded-2xl bg-[#040916] border border-white/10 ${

@@ -12,7 +12,7 @@ import { resolvePlayerProfile, VERIFIED_PLAYERS } from './src/data/playersRegist
 import { fcmService } from './server/fcm-service';
 import { webPushService } from './server/webpush-service';
 import { handleTeamFlag } from './server/team-flag-resolver';
-import { handlePlayerPhoto } from './server/player-photo-resolver';
+import { handlePlayerPhoto, lookupBestFreePlayerPhoto } from './server/player-photo-resolver';
 import { handlePlayerStats } from './server/player-stats-resolver';
 import { monetizationService } from './server/monetization-service';
 import { viewerTracker } from './server/viewer-tracker';
@@ -76,7 +76,7 @@ function resolvePort(): number {
 const app = express();
 const PORT = resolvePort();
 
-app.use(express.json({ limit: '6mb' }));
+app.use(express.json({ limit: '25mb' }));
 
 // Explicit handler for Firebase Messaging Service Worker
 app.get('/firebase-messaging-sw.js', async (_req: Request, res: Response) => {
@@ -1222,7 +1222,276 @@ app.post('/api/admin/media/upload', requireAdmin, async (req: Request, res: Resp
   }
 });
 
-// TV Screen Media Storage & Upload (supports video/mp4, webm, mov, ogg & images up to 60MB)
+// Helper to inline /api/player/uploaded/<file> as data URL for portable backups
+async function readUploadedPlayerImageAsDataUrl(url: string): Promise<string | undefined> {
+  if (!url.startsWith('/api/player/uploaded/')) return undefined;
+  try {
+    const filename = path.basename(url.slice('/api/player/uploaded/'.length)).replace(/[^a-zA-Z0-9._-]/g, '');
+    if (!filename) return undefined;
+    const filePath = path.join(PLAYER_UPLOADS_DIR, filename);
+    if (!fsSync.existsSync(filePath)) return undefined;
+    const buf = await fs.readFile(filePath);
+    if (buf.length > 1024 * 1024) return undefined;
+    const ext = path.extname(filename).toLowerCase();
+    const mime =
+      ext === '.png'
+        ? 'image/png'
+        : ext === '.webp'
+        ? 'image/webp'
+        : ext === '.gif'
+        ? 'image/gif'
+        : ext === '.svg'
+        ? 'image/svg+xml'
+        : 'image/jpeg';
+    return `data:${mime};base64,${buf.toString('base64')}`;
+  } catch {
+    return undefined;
+  }
+}
+
+// Admin: Export server custom player & team backup (optionally with embedded image data)
+app.get('/api/admin/media/backup', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const includeFiles = req.query.includeFiles === '1' || req.query.includeFiles === 'true';
+    const raw = crexService.getAllCustomMedia();
+
+    const playerMap = new Map<string, { name: string; teamCode: string; imageUrl: string; imageDataUrl?: string }>();
+    const playerEntries = Object.entries(raw.players || {}).sort(([a], [b]) => {
+      const aScoped = a.includes(':') ? 0 : 1;
+      const bScoped = b.includes(':') ? 0 : 1;
+      return aScoped - bScoped;
+    });
+
+    for (const [k, imageUrl] of playerEntries) {
+      if (!imageUrl || typeof imageUrl !== 'string') continue;
+      let teamCode = 'CRX';
+      let name = k;
+      if (k.includes(':')) {
+        const idx = k.indexOf(':');
+        teamCode = k.slice(0, idx).toUpperCase() || 'CRX';
+        name = k.slice(idx + 1).trim();
+      }
+      if (!name) continue;
+      const dedupeKey = name.toLowerCase();
+      if (!playerMap.has(dedupeKey) || (teamCode !== 'CRX' && playerMap.get(dedupeKey)?.teamCode === 'CRX')) {
+        const imageDataUrl = includeFiles ? await readUploadedPlayerImageAsDataUrl(imageUrl) : undefined;
+        playerMap.set(dedupeKey, {
+          name,
+          teamCode,
+          imageUrl,
+          ...(imageDataUrl ? { imageDataUrl } : {})
+        });
+      }
+    }
+
+    const teamMap = new Map<string, { code: string; name: string; logoUrl: string; imageDataUrl?: string }>();
+    for (const [codeOrName, logoUrl] of Object.entries(raw.teams || {})) {
+      if (!logoUrl || typeof logoUrl !== 'string') continue;
+      const code = codeOrName.trim().toUpperCase();
+      if (!code || code.length > 12) continue;
+      if (!teamMap.has(code)) {
+        const imageDataUrl = includeFiles ? await readUploadedPlayerImageAsDataUrl(logoUrl) : undefined;
+        teamMap.set(code, {
+          code,
+          name: code,
+          logoUrl,
+          ...(imageDataUrl ? { imageDataUrl } : {})
+        });
+      }
+    }
+
+    return res.json({
+      success: true,
+      exportedAt: Date.now(),
+      players: Array.from(playerMap.values()),
+      teams: Array.from(teamMap.values())
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to export media backup' });
+  }
+});
+
+// Admin: Bulk restore players & teams backup onto server disk + custom media map
+app.post('/api/admin/media/restore', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const rawPlayers = Array.isArray(req.body?.players) ? req.body.players : [];
+    const rawTeams = Array.isArray(req.body?.teams) ? req.body.teams : [];
+
+    if (rawPlayers.length > 500 || rawTeams.length > 200) {
+      return res.status(400).json({ error: 'Too many items in single restore batch (max 500 players, 200 teams).' });
+    }
+
+    const restoredPlayers: Array<{ name: string; teamCode: string; role?: string; imageUrl: string }> = [];
+    const restoredTeams: Array<{ code: string; name: string; logoUrl: string }> = [];
+
+    for (const item of rawPlayers) {
+      const name = typeof item?.name === 'string' ? item.name.trim().slice(0, 120) : '';
+      const teamCode = typeof item?.teamCode === 'string' ? item.teamCode.trim().toUpperCase().slice(0, 24) : 'CRX';
+      const role = typeof item?.role === 'string' ? item.role.trim() : undefined;
+      if (!name) continue;
+
+      let resolvedUrl = typeof item?.imageUrl === 'string' ? item.imageUrl.trim() : '';
+      if (typeof item?.imageDataUrl === 'string' && item.imageDataUrl.startsWith('data:image/')) {
+        resolvedUrl = await saveUploadedImageDataUrl(item.imageDataUrl, `${teamCode}_${name}`);
+      } else if (resolvedUrl.startsWith('data:image/')) {
+        resolvedUrl = await saveUploadedImageDataUrl(resolvedUrl, `${teamCode}_${name}`);
+      } else if (resolvedUrl.startsWith('/api/player/uploaded/')) {
+        const filename = path.basename(resolvedUrl.slice('/api/player/uploaded/'.length));
+        if (!filename || !fsSync.existsSync(path.join(PLAYER_UPLOADS_DIR, filename))) {
+          resolvedUrl = '';
+        }
+      } else if (resolvedUrl && !/^https?:\/\//i.test(resolvedUrl)) {
+        resolvedUrl = '';
+      }
+
+      if (resolvedUrl) {
+        restoredPlayers.push({ name, teamCode: teamCode || 'CRX', role, imageUrl: resolvedUrl });
+      }
+    }
+
+    for (const item of rawTeams) {
+      const code = typeof item?.code === 'string' ? item.code.trim().toUpperCase().slice(0, 24) : '';
+      const name = typeof item?.name === 'string' ? item.name.trim().slice(0, 120) : code;
+      if (!code) continue;
+
+      let resolvedLogo = typeof item?.logoUrl === 'string' ? item.logoUrl.trim() : '';
+      if (typeof item?.imageDataUrl === 'string' && item.imageDataUrl.startsWith('data:image/')) {
+        resolvedLogo = await saveUploadedImageDataUrl(item.imageDataUrl, `flag_${code}`);
+      } else if (resolvedLogo.startsWith('data:image/')) {
+        resolvedLogo = await saveUploadedImageDataUrl(resolvedLogo, `flag_${code}`);
+      } else if (resolvedLogo.startsWith('/api/player/uploaded/')) {
+        const filename = path.basename(resolvedLogo.slice('/api/player/uploaded/'.length));
+        if (!filename || !fsSync.existsSync(path.join(PLAYER_UPLOADS_DIR, filename))) {
+          resolvedLogo = '';
+        }
+      } else if (resolvedLogo && !/^https?:\/\//i.test(resolvedLogo)) {
+        resolvedLogo = '';
+      }
+
+      if (resolvedLogo) {
+        restoredTeams.push({ code, name: name || code, logoUrl: resolvedLogo });
+      }
+    }
+
+    const matchState = await crexService.bulkSetCustomMedia({
+      players: restoredPlayers.map((p) => ({ name: p.name, teamCode: p.teamCode, imageUrl: p.imageUrl })),
+      teams: restoredTeams
+    });
+
+    return res.json({
+      success: true,
+      restoredCount: restoredPlayers.length,
+      restoredTeamCount: restoredTeams.length,
+      restoredPlayers,
+      restoredTeams,
+      matchState
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to restore media backup' });
+  }
+});
+
+// Admin: Auto-fetch free copyright-safe photos (CREX / Registry / Wikidata / Wikipedia) for active or listed players
+app.post('/api/admin/players/auto-fetch', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const autoSave = req.body?.autoSave !== false;
+    let candidates: Array<{ name: string; teamCode: string }> = [];
+
+    if (Array.isArray(req.body?.players) && req.body.players.length > 0) {
+      candidates = req.body.players
+        .filter((p: any) => typeof p?.name === 'string' && p.name.trim().length >= 2)
+        .slice(0, 60)
+        .map((p: any) => ({
+          name: String(p.name).trim().slice(0, 120),
+          teamCode: typeof p.teamCode === 'string' ? p.teamCode.trim().toUpperCase().slice(0, 24) : 'CRX'
+        }));
+    } else {
+      const active = crexService.getActiveMatch()?.matchState;
+      if (active) {
+        const seen = new Set<string>();
+        const pushPlayer = (name?: string, teamCode?: string) => {
+          const clean = (name || '').trim();
+          if (!clean) return;
+          const key = clean.toLowerCase();
+          if (seen.has(key)) return;
+          seen.add(key);
+          candidates.push({ name: clean, teamCode: (teamCode || 'CRX').toUpperCase() });
+        };
+        const batCode = active.battingTeam?.code || 'CRX';
+        const bowlCode = active.bowlingTeam?.code || 'CRX';
+        pushPlayer(active.striker?.name, batCode);
+        pushPlayer(active.nonStriker?.name, batCode);
+        pushPlayer(active.currentBowler?.name, bowlCode);
+        [active.scorecards?.firstInnings, active.scorecards?.secondInnings].forEach((inn) => {
+          if (!inn) return;
+          const innBat = inn.teamCode || batCode;
+          const innBowl = innBat === batCode ? bowlCode : batCode;
+          inn.batting?.forEach((b) => pushPlayer(b.name, innBat));
+          inn.bowling?.forEach((bw) => pushPlayer(bw.name, innBowl));
+        });
+      }
+    }
+
+    const results: Array<{
+      name: string;
+      teamCode: string;
+      found: boolean;
+      imageUrl?: string;
+      source?: string;
+    }> = [];
+
+    const toSave: Array<{ name: string; teamCode: string; imageUrl: string }> = [];
+    const CONCURRENCY = 4;
+
+    for (let i = 0; i < candidates.length; i += CONCURRENCY) {
+      const chunk = candidates.slice(i, i + CONCURRENCY);
+      const settled = await Promise.all(
+        chunk.map(async (c) => {
+          const existingCustom = crexService.getCustomPlayerPhoto(c.name, c.teamCode);
+          if (existingCustom) {
+            return {
+              name: c.name,
+              teamCode: c.teamCode,
+              found: true,
+              imageUrl: existingCustom,
+              source: 'custom'
+            };
+          }
+          const hit = await lookupBestFreePlayerPhoto(c.name, c.teamCode);
+          if (hit?.imageUrl) {
+            toSave.push({ name: c.name, teamCode: c.teamCode, imageUrl: hit.imageUrl });
+            return {
+              name: c.name,
+              teamCode: c.teamCode,
+              found: true,
+              imageUrl: hit.imageUrl,
+              source: hit.source
+            };
+          }
+          return { name: c.name, teamCode: c.teamCode, found: false };
+        })
+      );
+      results.push(...settled);
+    }
+
+    if (autoSave && toSave.length > 0) {
+      await crexService.bulkSetCustomMedia({ players: toSave });
+    }
+
+    return res.json({
+      success: true,
+      checkedCount: results.length,
+      foundCount: results.filter((r) => r.found).length,
+      newlySavedCount: autoSave ? toSave.length : 0,
+      results
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to auto-fetch player photos' });
+  }
+});
+
+// TV Screen Media Storage & Upload (supports video/mp4, webm, mov, ogg & images up to 2GB via chunked upload)
+const MAX_TV_VIDEO_BYTES = 2 * 1024 * 1024 * 1024;
 const TV_MEDIA_DIR = path.resolve(process.cwd(), 'data', 'tv-media');
 try {
   fsSync.mkdirSync(TV_MEDIA_DIR, { recursive: true });
@@ -1357,12 +1626,15 @@ async function optimizeTvMediaVideo(
   const allowSlowTranscode = Boolean(options?.allowSlowTranscode);
 
   // Never block an HTTP upload response on CPU-heavy libx264 re-encoding (can time out on Render/proxies).
-  // HTTP Range streaming (/api/media/tv/:filename) already serves files of any size up to 60 MB cleanly in 8 MiB slices.
+  // HTTP Range streaming (/api/media/tv/:filename) already serves files up to 2 GB cleanly in 8 MiB slices.
   const needsTranscode =
     needsFullTranscode && (allowSlowTranscode || stat.size <= 8 * 1024 * 1024);
 
   const needsFaststartOnly =
-    !needsTranscode && isMp4Container && (await doesMp4NeedFaststart(filePath));
+    !needsTranscode &&
+    isMp4Container &&
+    stat.size <= 200 * 1024 * 1024 &&
+    (await doesMp4NeedFaststart(filePath));
 
   if (!needsTranscode && !needsFaststartOnly) {
     return { finalPath: filePath, finalExt: cleanExt, optimized: false };
@@ -1818,7 +2090,7 @@ app.post(
       !Number.isInteger(chunkIndex) ||
       !Number.isInteger(totalChunks) ||
       totalChunks < 1 ||
-      totalChunks > 64 ||
+      totalChunks > 1024 ||
       chunkIndex < 0 ||
       chunkIndex >= totalChunks
     ) {
@@ -1863,10 +2135,10 @@ app.post(
             code: 'CHUNK_SESSION_MISSING'
           });
         }
-        if (currentSize + buf.length > 60 * 1024 * 1024) {
+        if (currentSize + buf.length > MAX_TV_VIDEO_BYTES) {
           await fs.unlink(tmpPath).catch(() => {});
           return res.status(413).json({
-            error: 'Combined file size exceeds the 60 MB upload limit.',
+            error: 'Combined file size exceeds the 2 GB upload limit.',
             code: 'FILE_TOO_LARGE'
           });
         }
@@ -1883,10 +2155,10 @@ app.post(
       }
 
       const finalStat = await fs.stat(tmpPath);
-      if (finalStat.size > 60 * 1024 * 1024) {
+      if (finalStat.size > MAX_TV_VIDEO_BYTES) {
         await fs.unlink(tmpPath).catch(() => {});
         return res.status(413).json({
-          error: 'Combined file size exceeds the 60 MB upload limit.',
+          error: 'Combined file size exceeds the 2 GB upload limit.',
           code: 'FILE_TOO_LARGE'
         });
       }
@@ -2088,6 +2360,267 @@ try {
   fsSync.mkdirSync(APK_DIR, { recursive: true });
 } catch {}
 
+// Internal Analytics: App Download Counter & Intent Logging
+const DOWNLOAD_ANALYTICS_FILE = path.resolve(process.cwd(), 'data', 'download-analytics.json');
+interface DownloadIntentRecord {
+  id: string;
+  elementId: string;
+  variant: string;
+  action: 'apk_download' | 'pwa_install' | 'install_modal';
+  fileUrl: string;
+  version: string;
+  siteName: string;
+  pagePath: string;
+  userAgent: string;
+  timestamp: number;
+}
+
+interface DailyDownloadEntry {
+  apkDownloads: number;
+  pwaInstalls: number;
+}
+
+interface DownloadAnalyticsStore {
+  totalClicks: number;
+  totalApkDownloads: number;
+  appApkDownloads: number;
+  gameApkDownloads: number;
+  directApkDownloads: number;
+  pwaInstalls: number;
+  modalOpens: number;
+  dailyCounts: Record<string, DailyDownloadEntry>;
+  fileCounts: Record<string, number>;
+  recentEvents: DownloadIntentRecord[];
+  updatedAt: number;
+}
+
+const recentButtonApkClicks = new Map<string, number>();
+let downloadAnalyticsWriteQueue: Promise<void> = Promise.resolve();
+
+function getUtcDateKey(ts: number): string {
+  const d = new Date(ts);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function extractTrackedApkLabel(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    const cleaned = trimmed.split(/[?#]/)[0];
+    const parts = cleaned.split('/').filter(Boolean);
+    const last = parts[parts.length - 1] || '';
+    if (last && last.toLowerCase().endsWith('.apk')) {
+      return decodeURIComponent(last).slice(0, 120);
+    }
+    return trimmed.slice(0, 120);
+  } catch {
+    return trimmed.slice(0, 120);
+  }
+}
+
+function getClientIpKey(req: Request): string {
+  const xff = req.headers['x-forwarded-for'];
+  const rawIp =
+    (typeof xff === 'string' ? xff.split(',')[0] : Array.isArray(xff) ? xff[0] : '') ||
+    req.ip ||
+    req.socket?.remoteAddress ||
+    'unknown';
+  return String(rawIp).trim().slice(0, 64);
+}
+
+function markRecentButtonApkClick(ipKey: string, fileUrl: string): void {
+  const label = extractTrackedApkLabel(fileUrl);
+  if (!label) return;
+  const now = Date.now();
+  recentButtonApkClicks.set(`${ipKey}|${label}`, now);
+  if (recentButtonApkClicks.size > 500) {
+    for (const [k, ts] of recentButtonApkClicks.entries()) {
+      if (now - ts > 15_000) recentButtonApkClicks.delete(k);
+    }
+  }
+}
+
+function wasRecentlyLoggedByButton(ipKey: string, filename: string): boolean {
+  const key = `${ipKey}|${filename}`;
+  const ts = recentButtonApkClicks.get(key);
+  if (!ts) return false;
+  if (Date.now() - ts <= 6000) {
+    recentButtonApkClicks.delete(key);
+    return true;
+  }
+  recentButtonApkClicks.delete(key);
+  return false;
+}
+
+function createEmptyAnalyticsStore(): DownloadAnalyticsStore {
+  return {
+    totalClicks: 0,
+    totalApkDownloads: 0,
+    appApkDownloads: 0,
+    gameApkDownloads: 0,
+    directApkDownloads: 0,
+    pwaInstalls: 0,
+    modalOpens: 0,
+    dailyCounts: {},
+    fileCounts: {},
+    recentEvents: [],
+    updatedAt: 0
+  };
+}
+
+function hydrateDownloadAnalyticsStore(parsed: any): DownloadAnalyticsStore {
+  const base = createEmptyAnalyticsStore();
+  if (!parsed || typeof parsed !== 'object') return base;
+
+  const recentEvents: DownloadIntentRecord[] = Array.isArray(parsed.recentEvents)
+    ? parsed.recentEvents
+    : [];
+
+  base.recentEvents = recentEvents.slice(0, 120);
+  base.totalClicks = typeof parsed.totalClicks === 'number' ? parsed.totalClicks : recentEvents.length;
+  base.updatedAt = typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0;
+
+  if (typeof parsed.totalApkDownloads === 'number') {
+    base.totalApkDownloads = parsed.totalApkDownloads;
+    base.appApkDownloads = typeof parsed.appApkDownloads === 'number' ? parsed.appApkDownloads : 0;
+    base.gameApkDownloads = typeof parsed.gameApkDownloads === 'number' ? parsed.gameApkDownloads : 0;
+    base.directApkDownloads = typeof parsed.directApkDownloads === 'number' ? parsed.directApkDownloads : 0;
+    base.pwaInstalls = typeof parsed.pwaInstalls === 'number' ? parsed.pwaInstalls : 0;
+    base.modalOpens = typeof parsed.modalOpens === 'number' ? parsed.modalOpens : 0;
+    base.dailyCounts =
+      parsed.dailyCounts && typeof parsed.dailyCounts === 'object' ? parsed.dailyCounts : {};
+    base.fileCounts =
+      parsed.fileCounts && typeof parsed.fileCounts === 'object' ? parsed.fileCounts : {};
+    return base;
+  }
+
+  // Backfill legacy store structure from historical recentEvents
+  for (const ev of recentEvents) {
+    const dayKey = getUtcDateKey(Number(ev.timestamp) || Date.now());
+    if (!base.dailyCounts[dayKey]) {
+      base.dailyCounts[dayKey] = { apkDownloads: 0, pwaInstalls: 0 };
+    }
+    if (ev.action === 'apk_download') {
+      base.totalApkDownloads += 1;
+      base.dailyCounts[dayKey].apkDownloads += 1;
+      if (ev.elementId === 'six-pro-3d-cricket-banner') base.gameApkDownloads += 1;
+      else if (ev.elementId === 'direct-apk-link') base.directApkDownloads += 1;
+      else base.appApkDownloads += 1;
+
+      const label = extractTrackedApkLabel(ev.fileUrl);
+      if (label) base.fileCounts[label] = (base.fileCounts[label] || 0) + 1;
+    } else if (ev.action === 'pwa_install') {
+      base.pwaInstalls += 1;
+      base.dailyCounts[dayKey].pwaInstalls += 1;
+    } else if (ev.action === 'install_modal') {
+      base.modalOpens += 1;
+    }
+  }
+
+  return base;
+}
+
+async function readDownloadAnalyticsStore(): Promise<DownloadAnalyticsStore> {
+  try {
+    const raw = await fs.readFile(DOWNLOAD_ANALYTICS_FILE, 'utf-8');
+    return hydrateDownloadAnalyticsStore(JSON.parse(raw));
+  } catch {
+    return createEmptyAnalyticsStore();
+  }
+}
+
+function recordDownloadEventQueued(
+  record: DownloadIntentRecord
+): Promise<DownloadAnalyticsStore> {
+  const nextOp = downloadAnalyticsWriteQueue.then(async () => {
+    const store = await readDownloadAnalyticsStore();
+    store.totalClicks += 1;
+    store.updatedAt = record.timestamp;
+
+    const dayKey = getUtcDateKey(record.timestamp);
+    if (!store.dailyCounts[dayKey]) {
+      store.dailyCounts[dayKey] = { apkDownloads: 0, pwaInstalls: 0 };
+    }
+
+    if (record.action === 'apk_download') {
+      store.totalApkDownloads += 1;
+      store.dailyCounts[dayKey].apkDownloads += 1;
+      if (record.elementId === 'six-pro-3d-cricket-banner') {
+        store.gameApkDownloads += 1;
+      } else if (record.elementId === 'direct-apk-link') {
+        store.directApkDownloads += 1;
+      } else {
+        store.appApkDownloads += 1;
+      }
+      const label = extractTrackedApkLabel(record.fileUrl);
+      if (label) {
+        store.fileCounts[label] = (store.fileCounts[label] || 0) + 1;
+      }
+    } else if (record.action === 'pwa_install') {
+      store.pwaInstalls += 1;
+      store.dailyCounts[dayKey].pwaInstalls += 1;
+    } else if (record.action === 'install_modal') {
+      store.modalOpens += 1;
+    }
+
+    // Prune dailyCounts older than 35 days to keep analytics file compact
+    const sortedDays = Object.keys(store.dailyCounts).sort();
+    if (sortedDays.length > 35) {
+      for (const oldKey of sortedDays.slice(0, sortedDays.length - 35)) {
+        delete store.dailyCounts[oldKey];
+      }
+    }
+
+    store.recentEvents = [record, ...store.recentEvents].slice(0, 120);
+    await fs.mkdir(path.dirname(DOWNLOAD_ANALYTICS_FILE), { recursive: true });
+    await fs.writeFile(DOWNLOAD_ANALYTICS_FILE, JSON.stringify(store, null, 2), 'utf-8');
+    return store;
+  });
+
+  downloadAnalyticsWriteQueue = nextOp.then(
+    () => undefined,
+    () => undefined
+  );
+  return nextOp;
+}
+
+function buildDownloadAnalyticsSummary(store: DownloadAnalyticsStore) {
+  const now = Date.now();
+  const todayKey = getUtcDateKey(now);
+  const todayEntry = store.dailyCounts[todayKey] || { apkDownloads: 0, pwaInstalls: 0 };
+
+  const last7Days: Array<{ date: string; apkDownloads: number; pwaInstalls: number }> = [];
+  for (let i = 6; i >= 0; i--) {
+    const key = getUtcDateKey(now - i * 86_400_000);
+    const entry = store.dailyCounts[key] || { apkDownloads: 0, pwaInstalls: 0 };
+    last7Days.push({
+      date: key,
+      apkDownloads: entry.apkDownloads || 0,
+      pwaInstalls: entry.pwaInstalls || 0
+    });
+  }
+
+  return {
+    success: true,
+    totalClicks: store.totalClicks,
+    totalApkDownloads: store.totalApkDownloads,
+    appApkDownloads: store.appApkDownloads,
+    gameApkDownloads: store.gameApkDownloads,
+    directApkDownloads: store.directApkDownloads,
+    pwaInstalls: store.pwaInstalls,
+    modalOpens: store.modalOpens,
+    todayApkDownloads: todayEntry.apkDownloads || 0,
+    todayPwaInstalls: todayEntry.pwaInstalls || 0,
+    last7Days,
+    fileCounts: store.fileCounts,
+    recentEvents: store.recentEvents.slice(0, 50),
+    updatedAt: store.updatedAt
+  };
+}
+
 function handleApkDownload(req: Request, res: Response) {
   const safeName = path.basename(req.params.filename || '').replace(/[^a-zA-Z0-9._-]/g, '');
   if (!safeName || !safeName.toLowerCase().endsWith('.apk')) {
@@ -2116,6 +2649,24 @@ function handleApkDownload(req: Request, res: Response) {
   res.setHeader('Cache-Control', 'public, max-age=3600');
 
   const rawRange = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+  const trackDirectHitIfInitialGet = (rangeStart: number) => {
+    if (req.method !== 'GET' || rangeStart > 0) return;
+    const ipKey = getClientIpKey(req);
+    if (wasRecentlyLoggedByButton(ipKey, safeName)) return;
+    void recordDownloadEventQueued({
+      id: `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      elementId: 'direct-apk-link',
+      variant: 'direct',
+      action: 'apk_download',
+      fileUrl: `/api/app/download/${safeName}`,
+      version: '',
+      siteName: '',
+      pagePath: req.originalUrl || `/api/app/download/${safeName}`,
+      userAgent: String(req.headers['user-agent'] || '').slice(0, 256),
+      timestamp: Date.now()
+    }).catch(() => {});
+  };
+
   if (rawRange) {
     const match = /^bytes=(\d*)-(\d*)$/i.exec(rawRange);
     if (!match || (match[1] === '' && match[2] === '')) {
@@ -2133,6 +2684,7 @@ function handleApkDownload(req: Request, res: Response) {
     res.setHeader('Content-Range', `bytes ${start}-${clampedEnd}/${fileSize}`);
     res.setHeader('Content-Length', String(clampedEnd - start + 1));
     if (req.method === 'HEAD') return res.end();
+    trackDirectHitIfInitialGet(start);
     const stream = fsSync.createReadStream(filePath, { start, end: clampedEnd });
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).json({ error: 'Failed to read APK range' });
@@ -2147,6 +2699,7 @@ function handleApkDownload(req: Request, res: Response) {
   res.status(200);
   res.setHeader('Content-Length', String(fileSize));
   if (req.method === 'HEAD') return res.end();
+  trackDirectHitIfInitialGet(0);
   return res.sendFile(filePath);
 }
 
@@ -2487,39 +3040,7 @@ app.post('/api/admin/apk/verify', requireAdmin, async (req: Request, res: Respon
   }
 });
 
-// Internal Analytics: App Download Intent Logging
-const DOWNLOAD_ANALYTICS_FILE = path.resolve(process.cwd(), 'data', 'download-analytics.json');
-interface DownloadIntentRecord {
-  id: string;
-  elementId: string;
-  variant: string;
-  action: 'apk_download' | 'pwa_install' | 'install_modal';
-  fileUrl: string;
-  version: string;
-  siteName: string;
-  pagePath: string;
-  userAgent: string;
-  timestamp: number;
-}
-
-interface DownloadAnalyticsStore {
-  totalClicks: number;
-  recentEvents: DownloadIntentRecord[];
-}
-
-async function readDownloadAnalyticsStore(): Promise<DownloadAnalyticsStore> {
-  try {
-    const raw = await fs.readFile(DOWNLOAD_ANALYTICS_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
-    return {
-      totalClicks: typeof parsed?.totalClicks === 'number' ? parsed.totalClicks : 0,
-      recentEvents: Array.isArray(parsed?.recentEvents) ? parsed.recentEvents : []
-    };
-  } catch {
-    return { totalClicks: 0, recentEvents: [] };
-  }
-}
-
+// Internal Analytics: App Download Intent & Admin Counter Endpoints
 app.post('/api/analytics/download-intent', async (req: Request, res: Response) => {
   try {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -2529,13 +3050,18 @@ app.post('/api/analytics/download-intent', async (req: Request, res: Response) =
     const rawAction = sanitizeStr(body.action, 32);
     const action: DownloadIntentRecord['action'] =
       rawAction === 'pwa_install' || rawAction === 'install_modal' ? rawAction : 'apk_download';
+    const fileUrl = sanitizeStr(body.fileUrl, 512);
+
+    if (action === 'apk_download' && fileUrl) {
+      markRecentButtonApkClick(getClientIpKey(req), fileUrl);
+    }
 
     const record: DownloadIntentRecord = {
       id: `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       elementId: sanitizeStr(body.elementId, 64) || 'app-download-button',
       variant: sanitizeStr(body.variant, 32) || 'banner',
       action,
-      fileUrl: sanitizeStr(body.fileUrl, 512),
+      fileUrl,
       version: sanitizeStr(body.version, 32),
       siteName: sanitizeStr(body.siteName, 120),
       pagePath: sanitizeStr(body.pagePath, 256),
@@ -2543,16 +3069,12 @@ app.post('/api/analytics/download-intent', async (req: Request, res: Response) =
       timestamp: Date.now()
     };
 
-    const store = await readDownloadAnalyticsStore();
-    store.totalClicks += 1;
-    store.recentEvents = [record, ...store.recentEvents].slice(0, 200);
-
-    await fs.mkdir(path.dirname(DOWNLOAD_ANALYTICS_FILE), { recursive: true });
-    await fs.writeFile(DOWNLOAD_ANALYTICS_FILE, JSON.stringify(store, null, 2), 'utf-8');
+    const store = await recordDownloadEventQueued(record);
 
     return res.status(200).json({
       success: true,
       totalClicks: store.totalClicks,
+      totalApkDownloads: store.totalApkDownloads,
       eventId: record.id
     });
   } catch (err: any) {
@@ -2563,13 +3085,20 @@ app.post('/api/analytics/download-intent', async (req: Request, res: Response) =
 app.get('/api/admin/analytics/downloads', requireAdmin, async (_req: Request, res: Response) => {
   try {
     const store = await readDownloadAnalyticsStore();
-    return res.json({
-      success: true,
-      totalClicks: store.totalClicks,
-      recentEvents: store.recentEvents
-    });
+    return res.json(buildDownloadAnalyticsSummary(store));
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to read download analytics' });
+  }
+});
+
+app.post('/api/admin/analytics/downloads/reset', requireAdmin, async (_req: Request, res: Response) => {
+  try {
+    const empty = createEmptyAnalyticsStore();
+    await fs.mkdir(path.dirname(DOWNLOAD_ANALYTICS_FILE), { recursive: true });
+    await fs.writeFile(DOWNLOAD_ANALYTICS_FILE, JSON.stringify(empty, null, 2), 'utf-8');
+    return res.json(buildDownloadAnalyticsSummary(empty));
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to reset download analytics' });
   }
 });
 

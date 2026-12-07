@@ -330,7 +330,7 @@ async function uploadToFirebaseStorageWithTimeout(
 }
 
 /**
- * Uploads a pre-recorded or live-recorded video clip (< 60MB) for Broadcast TV & Standby.
+ * Uploads a pre-recorded or live-recorded video clip (< 2GB) for Broadcast TV & Standby.
  * Tries Firebase Storage (`public/tv_ads/...`) when signed in as Admin, with fast stall fallback
  * to the Express server `/api/admin/tv-media/upload` endpoint.
  */

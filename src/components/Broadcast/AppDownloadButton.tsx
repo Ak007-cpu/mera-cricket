@@ -75,14 +75,15 @@ export const AppDownloadButton: React.FC<AppDownloadButtonProps> = ({
   };
 
   const handlePrimaryClick = async () => {
-    trackDownloadIntent(isInstallable ? 'pwa_install' : 'install_modal');
     if (isInstallable) {
       const ok = await install();
       if (ok) {
+        trackDownloadIntent('pwa_install');
         setJustInstalled(true);
         return;
       }
     }
+    trackDownloadIntent('install_modal');
     setIsModalOpen(true);
   };
 
@@ -150,6 +151,7 @@ export const AppDownloadButton: React.FC<AppDownloadButtonProps> = ({
                 onClick={async () => {
                   const ok = await install();
                   if (ok) {
+                    trackDownloadIntent('pwa_install');
                     setJustInstalled(true);
                     setIsModalOpen(false);
                   }

@@ -381,14 +381,69 @@ export const ContentProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const nKey = name ? normalizePlayerName(name) : '';
       const tKey = teamCode ? normalizeTeamCode(teamCode) : '';
       const idKey = id ? id.toLowerCase() : '';
-      return (
+
+      const directHit =
         (tKey && nKey && playerOverrideMap.get(`${tKey}:${nKey}`)) ||
         (nKey && playerOverrideMap.get(nKey)) ||
-        (idKey && playerOverrideMap.get(idKey)) ||
-        undefined
-      );
+        (idKey && playerOverrideMap.get(idKey));
+      if (directHit) return directHit;
+
+      if (!nKey || nKey.length < 2) return undefined;
+
+      const cleanSlug = nKey.replace(/[^a-z0-9]/g, '');
+      const cleanParts = nKey.split(' ').filter(Boolean);
+      const surname = cleanParts[cleanParts.length - 1] || '';
+      const initial = cleanParts[0]?.[0] || '';
+      const firstWord = cleanParts[0] || '';
+
+      const teamCandidates = tKey
+        ? players.filter((p) => !p.teamCode || normalizeTeamCode(p.teamCode) === tKey)
+        : players;
+      const orderedPools = tKey && teamCandidates.length < players.length
+        ? [teamCandidates, players]
+        : [players];
+
+      for (const pool of orderedPools) {
+        // 1. Slug match (e.g. "BabarAzam" vs "Babar Azam")
+        for (const p of pool) {
+          for (const candidateName of [p.name, p.originalName]) {
+            if (!candidateName) continue;
+            const cSlug = normalizePlayerName(candidateName).replace(/[^a-z0-9]/g, '');
+            if (cSlug && cSlug === cleanSlug) return p;
+          }
+        }
+        // 2. First + Last token match (e.g. "Shaheen Afridi" vs "Shaheen Shah Afridi")
+        if (cleanParts.length >= 2) {
+          for (const p of pool) {
+            for (const candidateName of [p.name, p.originalName]) {
+              if (!candidateName) continue;
+              const pParts = normalizePlayerName(candidateName).split(' ').filter(Boolean);
+              if (pParts.length >= 2 && pParts[0] === firstWord && pParts[pParts.length - 1] === surname) {
+                return p;
+              }
+            }
+          }
+        }
+        // 3. Initial + Surname match (e.g. "B Azam" <-> "Babar Azam", "S Afridi" <-> "Shaheen Afridi")
+        if (surname.length > 2) {
+          for (const p of pool) {
+            for (const candidateName of [p.name, p.originalName]) {
+              if (!candidateName) continue;
+              const pParts = normalizePlayerName(candidateName).split(' ').filter(Boolean);
+              if (pParts.length === 0) continue;
+              const pSurname = pParts[pParts.length - 1];
+              const pInitial = pParts[0]?.[0] || '';
+              if (pSurname === surname && (cleanParts.length === 1 || pInitial === initial)) {
+                return p;
+              }
+            }
+          }
+        }
+      }
+
+      return undefined;
     },
-    [playerOverrideMap]
+    [playerOverrideMap, players]
   );
 
   const teamOverrideMap = useMemo(() => {

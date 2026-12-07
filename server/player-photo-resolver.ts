@@ -154,6 +154,46 @@ async function searchWikipediaPageImages(name: string, team?: string): Promise<s
   return null;
 }
 
+export interface AutoFetchedPlayerPhotoResult {
+  imageUrl: string;
+  source: 'crex' | 'registry' | 'wikidata' | 'wikipedia';
+}
+
+/**
+ * Discovers an authentic, copyright-safe player portrait URL from:
+ * 1) Live CREX feed, 2) Verified registry, 3) Wikidata P18, 4) Wikipedia PageImages
+ */
+export async function lookupBestFreePlayerPhoto(
+  name: string,
+  team?: string
+): Promise<AutoFetchedPlayerPhotoResult | null> {
+  const cleanName = normalizePlayerName(name || '');
+  const cleanTeam = (team || '').trim();
+  if (!cleanName || cleanName.length < 2) return null;
+
+  const livePhoto = crexService.getPlayerPhoto(cleanName, cleanTeam);
+  if (livePhoto && !livePhoto.includes('generic/male')) {
+    return { imageUrl: livePhoto, source: 'crex' };
+  }
+
+  const profile = resolvePlayerProfile(undefined, cleanName, cleanTeam);
+  if (profile?.imageUrl && !profile.imageUrl.includes('generic/male')) {
+    return { imageUrl: profile.imageUrl, source: 'registry' };
+  }
+
+  const wdPhoto = await searchWikidataPhoto(cleanName, cleanTeam);
+  if (wdPhoto) {
+    return { imageUrl: wdPhoto, source: 'wikidata' };
+  }
+
+  const wikiPhoto = await searchWikipediaPageImages(cleanName, cleanTeam);
+  if (wikiPhoto) {
+    return { imageUrl: wikiPhoto, source: 'wikipedia' };
+  }
+
+  return null;
+}
+
 /**
  * Controller endpoint: GET /api/player/photo
  * Query parameters: name (required), team (optional), playerId (optional), fkey (optional), url (optional)

@@ -547,20 +547,98 @@ class CrexService {
     return state;
   }
 
+  public async bulkSetCustomMedia(payload: {
+    players?: Array<{ name: string; teamCode?: string; imageUrl: string }>;
+    teams?: Array<{ code: string; name?: string; logoUrl: string }>;
+  }): Promise<MatchState | null> {
+    let changedPlayers = false;
+    let changedTeams = false;
+
+    if (Array.isArray(payload.players)) {
+      for (const item of payload.players) {
+        const cleanName = normalizePlayerName(item?.name || '');
+        const cleanUrl = (item?.imageUrl || '').trim();
+        const normTeam = item?.teamCode ? normalizeTeamCode(item.teamCode) : '';
+        if (!cleanName || !cleanUrl) continue;
+        this.customPlayerPhotos.set(cleanName, cleanUrl);
+        if (normTeam) {
+          this.customPlayerPhotos.set(`${normTeam}:${cleanName}`, cleanUrl);
+        }
+        changedPlayers = true;
+      }
+    }
+
+    if (Array.isArray(payload.teams)) {
+      for (const item of payload.teams) {
+        const cleanCode = (item?.code || '').trim().toUpperCase();
+        const cleanName = (item?.name || '').trim().toUpperCase();
+        const cleanUrl = (item?.logoUrl || '').trim();
+        const normCode = cleanCode ? normalizeTeamCode(cleanCode) : '';
+        if (!cleanUrl) continue;
+        for (const k of [cleanCode, normCode, cleanName].filter(Boolean)) {
+          this.customTeamFlags.set(k, cleanUrl);
+          changedTeams = true;
+        }
+      }
+    }
+
+    if (changedPlayers) await this.saveCustomPlayerPhotos();
+    if (changedTeams) await this.saveCustomTeamFlags();
+
+    const state = this.currentData?.state || null;
+    if (state && (changedPlayers || changedTeams)) {
+      this.enrichPlayerImages(state);
+      state.lastUpdated = Date.now();
+      await this.saveToDisk();
+      this.broadcastUpdate();
+    }
+    return state;
+  }
+
   public getCustomPlayerPhoto(name: string, team?: string): string | undefined {
     if (!name) return undefined;
     const clean = normalizePlayerName(name);
     if (!clean) return undefined;
-    if (team) {
-      const teamCode = normalizeTeamCode(team);
-      if (teamCode) {
-        const teamKey = `${teamCode}:${clean}`;
-        if (this.customPlayerPhotos.has(teamKey)) {
-          return this.customPlayerPhotos.get(teamKey);
+    const normTeam = team ? normalizeTeamCode(team) : '';
+    if (normTeam) {
+      const teamKey = `${normTeam}:${clean}`;
+      if (this.customPlayerPhotos.has(teamKey)) {
+        return this.customPlayerPhotos.get(teamKey);
+      }
+    }
+    if (this.customPlayerPhotos.has(clean)) {
+      return this.customPlayerPhotos.get(clean);
+    }
+
+    // Smart fallback for abbreviated scorecard names (e.g. "B Azam" -> "Babar Azam")
+    const cleanSlug = clean.replace(/[^a-z0-9]/g, '');
+    const cleanParts = clean.split(' ').filter(Boolean);
+    const surname = cleanParts[cleanParts.length - 1] || '';
+    const firstWord = cleanParts[0] || '';
+    const initial = firstWord[0] || '';
+
+    const entries = Array.from(this.customPlayerPhotos.entries());
+    const teamEntries = normTeam
+      ? entries.filter(([k]) => !k.includes(':') || k.startsWith(`${normTeam}:`))
+      : entries;
+
+    for (const [k, url] of teamEntries) {
+      const candidateName = k.includes(':') ? k.split(':').slice(1).join(':') : k;
+      if (!candidateName) continue;
+      if (candidateName.replace(/[^a-z0-9]/g, '') === cleanSlug) return url;
+      const pParts = candidateName.split(' ').filter(Boolean);
+      if (cleanParts.length >= 2 && pParts.length >= 2 && pParts[0] === firstWord && pParts[pParts.length - 1] === surname) {
+        return url;
+      }
+      if (surname.length > 2 && pParts.length > 0) {
+        const pSurname = pParts[pParts.length - 1];
+        const pInitial = pParts[0]?.[0] || '';
+        if (pSurname === surname && (cleanParts.length === 1 || pInitial === initial)) {
+          return url;
         }
       }
     }
-    return this.customPlayerPhotos.get(clean);
+    return undefined;
   }
 
   public async setCustomPlayerPhoto(
