@@ -275,6 +275,11 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
     playbackStopped: false,
     sponsorName: '',
     sponsorLink: '',
+    titleFontSize: 'md',
+    titleColor: 'rainbow',
+    hideBatBallAnimation: true,
+    standbyTitle: '',
+    standbySubtitle: '',
     playlist: []
   };
   const tvScreenRef = React.useRef<TvScreenConfig>(tvScreen);

@@ -665,6 +665,9 @@ export interface TvScreenConfig {
   sponsorLink: string;
   titleFontSize?: TvTitleFontSize;
   titleColor?: string;
+  hideBatBallAnimation?: boolean;
+  standbyTitle?: string;
+  standbySubtitle?: string;
   playlist: TvPlaylistItem[];
 }
 

@@ -139,6 +139,9 @@ const DEFAULT_CONFIG: MonetizationConfig = {
       sponsorLink: '',
       titleFontSize: 'md',
       titleColor: 'rainbow',
+      hideBatBallAnimation: true,
+      standbyTitle: '',
+      standbySubtitle: '',
       playlist: []
     },
     soundSettings: {
@@ -590,6 +593,18 @@ class MonetizationService {
             /^(rainbow|#[0-9a-fA-F]{6})$/.test(input.broadcastSettings.tvScreen.titleColor.trim())
               ? input.broadcastSettings.tvScreen.titleColor.trim()
               : 'rainbow',
+          hideBatBallAnimation:
+            typeof input.broadcastSettings?.tvScreen?.hideBatBallAnimation === 'boolean'
+              ? input.broadcastSettings.tvScreen.hideBatBallAnimation
+              : true,
+          standbyTitle:
+            typeof input.broadcastSettings?.tvScreen?.standbyTitle === 'string'
+              ? input.broadcastSettings.tvScreen.standbyTitle.trim().slice(0, 160)
+              : '',
+          standbySubtitle:
+            typeof input.broadcastSettings?.tvScreen?.standbySubtitle === 'string'
+              ? input.broadcastSettings.tvScreen.standbySubtitle.trim().slice(0, 240)
+              : '',
           playlist: Array.isArray(input.broadcastSettings?.tvScreen?.playlist)
             ? input.broadcastSettings!.tvScreen!.playlist
                 .filter((item): item is NonNullable<MonetizationConfig['broadcastSettings']>['tvScreen'] extends infer T ? T extends { playlist: (infer P)[] } ? P : never : never =>

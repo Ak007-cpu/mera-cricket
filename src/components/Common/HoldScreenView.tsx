@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { HoldScreenConfig, NextMatchNoticeConfig } from '../../types/cricket';
 import { NoMatchAnimation } from './NoMatchAnimation';
 import { HoldYouTubePlayer, parseYouTubeTarget } from './HoldYouTubePlayer';
+import { useContent } from '../../context/ContentContext';
 
 interface HoldScreenViewProps {
   holdScreen: HoldScreenConfig;
@@ -23,6 +24,8 @@ export const HoldScreenView: React.FC<HoldScreenViewProps> = ({
   nextMatch,
   variant
 }) => {
+  const { cloudMonetization } = useContent();
+  const tvCfg = cloudMonetization?.broadcastSettings?.tvScreen;
   const [videoFallbackTriggered, setVideoFallbackTriggered] = useState(false);
 
   const validTargets = useMemo(
@@ -169,6 +172,11 @@ export const HoldScreenView: React.FC<HoldScreenViewProps> = ({
           compact={isMobile}
           title={reason}
           subtitle="Match jald dobara shuru hoga"
+          hideBatBall={tvCfg?.hideBatBallAnimation !== false}
+          customTitle={tvCfg?.standbyTitle}
+          customSubtitle={tvCfg?.standbySubtitle}
+          titleFontSize={tvCfg?.titleFontSize}
+          titleColor={tvCfg?.titleColor}
         />
       )}
 

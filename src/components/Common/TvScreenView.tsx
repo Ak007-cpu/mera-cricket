@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { TvPlaylistItem, TvScreenConfig, TvTitleFontSize, NextMatchNoticeConfig } from '../../types/cricket';
 import { buildApiUrl } from '../../services/api';
 import { NoMatchAnimation } from './NoMatchAnimation';
-import { HoldYouTubePlayer, parseYouTubeTarget } from './HoldYouTubePlayer';
+import { HoldYouTubePlayer, extractIframeSrcIfHtml, parseYouTubeTarget } from './HoldYouTubePlayer';
 import { LiveSportsNewsChannel } from './LiveSportsNewsChannel';
 import { Volume2, VolumeX, ExternalLink, Play, RotateCcw, AlertTriangle } from 'lucide-react';
 
@@ -55,12 +55,18 @@ function sanitizeHttpLink(rawLink?: string): string {
 function resolveSafeEmbedUrl(rawUrl?: string): string {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return '';
-  if (/^(javascript|vbscript|data):/i.test(trimmed)) {
+  const extracted = extractIframeSrcIfHtml(trimmed).trim();
+  const normalizedTarget = extracted.startsWith('//') ? `https:${extracted}` : extracted;
+  if (!normalizedTarget) return '';
+  if (
+    /^(javascript|vbscript|data):/i.test(trimmed) ||
+    /^(javascript|vbscript|data):/i.test(normalizedTarget)
+  ) {
     console.warn('[TvScreenView] Blocked unsafe embed URL scheme:', { rawUrl: trimmed });
     return '';
   }
-  if (/(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(trimmed) || /<iframe\b/i.test(trimmed)) {
-    const ytTarget = parseYouTubeTarget(trimmed);
+  if (/(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(normalizedTarget)) {
+    const ytTarget = parseYouTubeTarget(normalizedTarget);
     if (!ytTarget) {
       console.warn('[TvScreenView] Malformed YouTube embed URL:', { rawUrl: trimmed });
       return '';
@@ -72,9 +78,9 @@ function resolveSafeEmbedUrl(rawUrl?: string): string {
     }
     return `https://www.youtube.com/embed/${ytTarget.videoId}`;
   }
-  if (trimmed.startsWith('/')) return trimmed;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
+  if (normalizedTarget.startsWith('/')) return normalizedTarget;
+  if (/^https?:\/\//i.test(normalizedTarget)) return normalizedTarget;
+  return `https://${normalizedTarget}`;
 }
 
 function isLiveNewsChannelItem(item?: TvPlaylistItem | null): boolean {
@@ -891,6 +897,11 @@ export const TvScreenView: React.FC<TvScreenViewProps> = ({
                   : 'Aane wale match ka intezar karein'
               }
               nextMatch={nextMatch}
+              hideBatBall={tvScreen?.hideBatBallAnimation !== false}
+              customTitle={tvScreen?.standbyTitle}
+              customSubtitle={tvScreen?.standbySubtitle}
+              titleFontSize={tvScreen?.titleFontSize}
+              titleColor={tvScreen?.titleColor}
             />
           )}
         </div>

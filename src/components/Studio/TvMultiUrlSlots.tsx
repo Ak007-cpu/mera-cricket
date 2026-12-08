@@ -107,7 +107,14 @@ export function normalizeSlotMediaInput(
     }
   }
 
-  const cleanedInput = extractIframeSrcIfHtml(trimmed).trim();
+  const extractedInput = extractIframeSrcIfHtml(trimmed).trim();
+  const cleanedInput = extractedInput.startsWith('//')
+    ? `https:${extractedInput}`
+    : extractedInput;
+
+  if (/^(javascript|vbscript):/i.test(cleanedInput)) {
+    return { ok: false, error: 'Ye URL format safe nahi hai. Sahih https:// link dalein.' };
+  }
 
   // YouTube detection (supports videos, playlists, Video IDs, embed URLs, iframe snippets & mobile share text)
   const looksLikeYouTube =
@@ -139,30 +146,30 @@ export function normalizeSlotMediaInput(
     };
   }
 
-  // Validate relative or http(s) URL
+  // Validate relative or http(s) URL (after extracting iframe src if pasted)
   let resolvedUrl = '';
-  if (trimmed.startsWith('/')) {
-    if (trimmed.length < 2 || /\s/.test(trimmed)) {
+  if (cleanedInput.startsWith('/')) {
+    if (cleanedInput.length < 2 || /\s/.test(cleanedInput)) {
       return { ok: false, error: 'Galat path format!' };
     }
-    resolvedUrl = trimmed.slice(0, 2000);
+    resolvedUrl = cleanedInput.slice(0, 2000);
   } else {
-    const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const candidate = /^https?:\/\//i.test(cleanedInput) ? cleanedInput : `https://${cleanedInput}`;
     try {
       const parsed = new URL(candidate);
       const hasDotOrLocalhost =
         parsed.hostname.includes('.') || parsed.hostname === 'localhost';
-      if (!hasDotOrLocalhost || /\s/.test(trimmed)) {
+      if (!hasDotOrLocalhost || /\s/.test(cleanedInput)) {
         return {
           ok: false,
-          error: 'Galat URL! Poora link dalein (maslan https://example.com/live).'
+          error: 'Galat URL! Poora link ya <iframe src="https://..."> embed code dalein.'
         };
       }
       resolvedUrl = parsed.toString().slice(0, 2000);
     } catch {
       return {
         ok: false,
-        error: 'Galat URL format! Sahih https:// link dalein.'
+        error: 'Galat URL format! Sahih https:// link ya <iframe src="..."> code dalein.'
       };
     }
   }

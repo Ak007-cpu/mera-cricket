@@ -181,17 +181,21 @@ function validateAndNormalizeMediaInput(
     }
   }
 
-  const cleanedYoutube = extractIframeSrcIfHtml(trimmed).trim();
+  const extractedInput = extractIframeSrcIfHtml(trimmed).trim();
+  const normalizedUrlCandidate = extractedInput.startsWith('//')
+    ? `https:${extractedInput}`
+    : extractedInput;
   const looksLikeYouTube =
-    /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(cleanedYoutube) ||
-    (/^[a-zA-Z0-9_-]{11}$/.test(cleanedYoutube) && cleanedYoutube.toLowerCase() !== 'videoseries') ||
-    /^(?:PL|UU|FL|RD|OLAK5uy_)[a-zA-Z0-9_-]{10,}$/.test(cleanedYoutube) ||
+    /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(normalizedUrlCandidate) ||
+    (/^[a-zA-Z0-9_-]{11}$/.test(normalizedUrlCandidate) &&
+      normalizedUrlCandidate.toLowerCase() !== 'videoseries') ||
+    /^(?:PL|UU|FL|RD|OLAK5uy_)[a-zA-Z0-9_-]{10,}$/.test(normalizedUrlCandidate) ||
     selectedType === 'youtube';
 
   if (looksLikeYouTube) {
-    const ytTarget = parseYouTubeTarget(cleanedYoutube);
+    const ytTarget = parseYouTubeTarget(normalizedUrlCandidate);
     if (!ytTarget) {
-      if (isYouTubeChannelLiveUrl(cleanedYoutube)) {
+      if (isYouTubeChannelLiveUrl(normalizedUrlCandidate)) {
         return {
           ok: false,
           error:
@@ -212,43 +216,49 @@ function validateAndNormalizeMediaInput(
     };
   }
 
+  if (/^(javascript|vbscript):/i.test(normalizedUrlCandidate)) {
+    return { ok: false, error: 'Ye URL format allowed nahi hai. Sahih https:// link dalein.' };
+  }
+
   // Relative uploaded paths (/api/media/... or /Assets/...) or data URLs
-  if (trimmed.startsWith('/')) {
-    if (trimmed.length < 2 || /\s/.test(trimmed)) {
+  if (normalizedUrlCandidate.startsWith('/')) {
+    if (normalizedUrlCandidate.length < 2 || /\s/.test(normalizedUrlCandidate)) {
       return { ok: false, error: 'Galat file path! Sahih path ya https:// URL dalein.' };
     }
     return {
       ok: true,
       mediaType: selectedType,
-      url: trimmed.slice(0, 2000)
+      url: normalizedUrlCandidate.slice(0, 2000)
     };
   }
 
-  if (trimmed.startsWith('data:image/')) {
+  if (normalizedUrlCandidate.startsWith('data:image/')) {
     if (selectedType === 'video' || selectedType === 'embed') {
       return { ok: false, error: 'Stream/Video URL ke liye valid https:// link dalein.' };
     }
     return {
       ok: true,
       mediaType: 'image',
-      url: trimmed
+      url: normalizedUrlCandidate
     };
   }
 
-  if (/^data:/i.test(trimmed)) {
+  if (/^data:/i.test(normalizedUrlCandidate)) {
     return { ok: false, error: 'Ye URL format allowed nahi hai. Sahih https:// link dalein.' };
   }
 
   // HTTP / HTTPS / bare domain
-  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const candidate = /^https?:\/\//i.test(normalizedUrlCandidate)
+    ? normalizedUrlCandidate
+    : `https://${normalizedUrlCandidate}`;
   try {
     const parsed = new URL(candidate);
     const hasDotOrLocalhost =
       parsed.hostname.includes('.') || parsed.hostname === 'localhost';
-    if (!hasDotOrLocalhost || /\s/.test(trimmed)) {
+    if (!hasDotOrLocalhost || /\s/.test(normalizedUrlCandidate)) {
       return {
         ok: false,
-        error: 'Galat URL! Poora link dalein (maslan https://example.com/ad.jpg ya YouTube link).'
+        error: 'Galat URL! Poora link ya <iframe src="https://..."> embed code dalein.'
       };
     }
     return {
@@ -259,7 +269,7 @@ function validateAndNormalizeMediaInput(
   } catch {
     return {
       ok: false,
-      error: 'Galat URL format! Sahih https:// link dalein ya file upload karein.'
+      error: 'Galat URL format! Sahih https:// link, <iframe src="..."> code, ya file upload karein.'
     };
   }
 }
@@ -319,6 +329,9 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
   const [sponsorLinkInput, setSponsorLinkInput] = useState<string>(tvScreen.sponsorLink || '');
   const [titleFontSizeDraft, setTitleFontSizeDraft] = useState<TvTitleFontSize>(tvScreen.titleFontSize || 'md');
   const [titleColorDraft, setTitleColorDraft] = useState<string>(tvScreen.titleColor || 'rainbow');
+  const [hideBatBallDraft, setHideBatBallDraft] = useState<boolean>(tvScreen.hideBatBallAnimation !== false);
+  const [standbyTitleDraft, setStandbyTitleDraft] = useState<string>(tvScreen.standbyTitle || '');
+  const [standbySubtitleDraft, setStandbySubtitleDraft] = useState<string>(tvScreen.standbySubtitle || '');
   const [durationDrafts, setDurationDrafts] = useState<Record<string, number>>({});
 
   const livePreviewRef = useRef<HTMLVideoElement | null>(null);
@@ -337,6 +350,9 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
     setSponsorLinkInput(tvScreen.sponsorLink || '');
     setTitleFontSizeDraft(tvScreen.titleFontSize || 'md');
     setTitleColorDraft(tvScreen.titleColor || 'rainbow');
+    setHideBatBallDraft(tvScreen.hideBatBallAnimation !== false);
+    setStandbyTitleDraft(tvScreen.standbyTitle || '');
+    setStandbySubtitleDraft(tvScreen.standbySubtitle || '');
     const map: Record<string, number> = {};
     (tvScreen.playlist || []).forEach((item) => {
       map[item.id] = item.durationSec || 10;
@@ -1256,6 +1272,21 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
     );
   };
 
+  const handleSaveStandbyText = async (overrideHide?: boolean) => {
+    const nextHide = typeof overrideHide === 'boolean' ? overrideHide : hideBatBallDraft;
+    await safeUpdateTv(
+      {
+        hideBatBallAnimation: nextHide,
+        standbyTitle: standbyTitleDraft.trim().slice(0, 160),
+        standbySubtitle: standbySubtitleDraft.trim().slice(0, 240)
+      },
+      nextHide
+        ? 'Bat-Ball animation hata di gayi aur aapka HD Screen Text live save ho gaya!'
+        : 'Bat-Ball animation aur standby screen text settings save ho gayi!',
+      'Screen Text Saved'
+    );
+  };
+
   const handleQuickAddFromLibrary = async (libItem: MediaLibraryItem, playNow: boolean) => {
     const existingList = [...(tvScreen.playlist || [])];
     const existingIdx = existingList.findIndex((it) => it.url.trim() === libItem.url.trim());
@@ -1890,7 +1921,7 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
                   activeTab === 'youtube'
                     ? 'YouTube Link, Video ID (11 chars), Playlist URL, ya <iframe> embed dalein'
                     : activeTab === 'embed'
-                    ? 'https://... live stream player ya channel embed URL dalein'
+                    ? 'https://... live stream URL ya poora <iframe src="..."> embed code dalein'
                     : 'https://... ya upload button dabayein'
                 }
                 value={urlInput}
@@ -2411,7 +2442,9 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
             )}
             {tvScreen.playbackStopped && playlist.length > 0 && (
               <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-[10px] font-black text-amber-300 uppercase">
-                Stopped (Bat-Ball Active)
+                {tvScreen.hideBatBallAnimation !== false
+                  ? 'Stopped (HD Custom Text Active)'
+                  : 'Stopped (Bat-Ball Active)'}
               </span>
             )}
           </div>
@@ -2419,7 +2452,9 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
 
         {playlist.length === 0 ? (
           <div className="p-6 text-center rounded-xl bg-slate-950 border border-dashed border-slate-800 text-xs text-slate-400">
-            Standby playlist abhi khali hai — jab tak koi recorded video, image ya link add nahi hota, Broadcast TV Standby par default Cricket Bat &amp; Ball animation chalegi.
+            {tvScreen.hideBatBallAnimation !== false
+              ? 'Standby playlist abhi khali hai — jab tak koi video ya image add nahi hota, Broadcast TV Standby par aapka HD Custom Text show hoga (Bat-Ball animation band hai).'
+              : 'Standby playlist abhi khali hai — jab tak koi recorded video, image ya link add nahi hota, Broadcast TV Standby par default Cricket Bat & Ball animation chalegi.'}
           </div>
         ) : (
           <div className="space-y-2.5">
@@ -2648,6 +2683,135 @@ export const StudioTvScreenPanel: React.FC<StudioTvScreenPanelProps> = ({
           onCancel={() => !isSaving && setConfirmBatchDeleteOpen(false)}
           onConfirm={handleConfirmBatchDeletePlaylist}
         />
+      </div>
+
+      {/* 3.4 Standby Screen HD Text & Bat-Ball Animation Control */}
+      <div className="bg-slate-900 border border-emerald-500/35 rounded-2xl p-5 shadow-xl space-y-4">
+        <div className="pb-2 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-black uppercase tracking-wider text-white flex items-center gap-2">
+              <Monitor className="w-4 h-4 text-emerald-400" />
+              <span>Standby Screen HD Text (Bat-Ball Replace)</span>
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Bat-Ball animation hata kar screen ke beech mein HD mein apna custom text ya match notice likhein.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={hideBatBallDraft}
+              disabled={isSaving}
+              onClick={() => {
+                const next = !hideBatBallDraft;
+                setHideBatBallDraft(next);
+                void handleSaveStandbyText(next);
+              }}
+              className={`px-3 py-2 rounded-xl border text-xs font-black flex items-center gap-2 transition-colors disabled:opacity-50 ${
+                hideBatBallDraft
+                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                  : 'bg-amber-500/15 border-amber-400/50 text-amber-200'
+              }`}
+            >
+              <span>{hideBatBallDraft ? 'Bat-Ball Hidden (HD Text ON)' : 'Bat-Ball Animation ON'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => handleSaveStandbyText()}
+              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black flex items-center gap-1.5 disabled:opacity-40 transition-colors"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>Save Screen Text</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label className="text-xs font-bold text-slate-300 block mb-1">
+              Screen Main HD Text (Jo Screen Par Show Hoga)
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                maxLength={160}
+                value={standbyTitleDraft}
+                onChange={(e) => setStandbyTitleDraft(e.target.value)}
+                placeholder="Maslan: PAKISTAN VS INDIA LIVE SOON HD"
+                className="w-full bg-slate-950 border border-slate-700 focus:border-emerald-400 rounded-xl px-3 py-2.5 text-sm font-bold text-white outline-none"
+              />
+              {standbyTitleDraft && (
+                <button
+                  type="button"
+                  title="Clear text"
+                  onClick={() => setStandbyTitleDraft('')}
+                  className="p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-slate-400 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-bold text-slate-300 block mb-1">
+              Subtitle / Second Line (Optional)
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                maxLength={240}
+                value={standbySubtitleDraft}
+                onChange={(e) => setStandbySubtitleDraft(e.target.value)}
+                placeholder="Maslan: Live Toss & Score Update Yahan Dekhein"
+                className="w-full bg-slate-950 border border-slate-700 focus:border-emerald-400 rounded-xl px-3 py-2.5 text-sm text-white outline-none"
+              />
+              {standbySubtitleDraft && (
+                <button
+                  type="button"
+                  title="Clear subtitle"
+                  onClick={() => setStandbySubtitleDraft('')}
+                  className="p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-slate-400 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Live Standby HD Card Preview */}
+        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-b from-slate-900 via-[#071327] to-[#040916] border border-cyan-400/30 p-5 text-center">
+          <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-emerald-400 via-cyan-400 via-amber-400 to-rose-400" />
+          <div className="text-[10px] font-score font-black uppercase tracking-[0.22em] text-cyan-300/90 mb-2">
+            {hideBatBallDraft ? 'HD BROADCAST SCREEN PREVIEW' : 'BAT-BALL ANIMATION MODE ACTIVE'}
+          </div>
+          <div
+            className={`font-cricket font-black leading-tight break-words ${
+              titleFontSizeDraft === 'sm'
+                ? 'text-lg sm:text-xl'
+                : titleFontSizeDraft === 'md'
+                ? 'text-xl sm:text-2xl'
+                : titleFontSizeDraft === 'xl'
+                ? 'text-2xl sm:text-4xl'
+                : titleFontSizeDraft === '2xl'
+                ? 'text-3xl sm:text-5xl'
+                : 'text-2xl sm:text-3xl'
+            } ${
+              titleColorDraft === 'rainbow'
+                ? 'bg-gradient-to-r from-emerald-300 via-cyan-300 via-amber-300 to-rose-400 bg-clip-text text-transparent'
+                : ''
+            }`}
+            style={titleColorDraft !== 'rainbow' ? { color: titleColorDraft } : undefined}
+          >
+            {standbyTitleDraft.trim() || 'Broadcast TV Standby'}
+          </div>
+          <p className="text-xs sm:text-sm font-semibold text-slate-300 mt-1.5 break-words">
+            {standbySubtitleDraft.trim() || 'Aane wale match ka intezar karein'}
+          </p>
+        </div>
       </div>
 
       {/* 3.5 Screen Title Font Size & Color Customization */}

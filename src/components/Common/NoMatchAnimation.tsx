@@ -1,5 +1,5 @@
 import React from 'react';
-import { NextMatchNoticeConfig } from '../../types/cricket';
+import { NextMatchNoticeConfig, TvTitleFontSize } from '../../types/cricket';
 
 interface NoMatchAnimationProps {
   nextMatch?: NextMatchNoticeConfig | null;
@@ -7,6 +7,11 @@ interface NoMatchAnimationProps {
   title?: string;
   subtitle?: string;
   forceDarkPanel?: boolean;
+  hideBatBall?: boolean;
+  customTitle?: string;
+  customSubtitle?: string;
+  titleFontSize?: TvTitleFontSize;
+  titleColor?: string;
 }
 
 function formatNextMatchLine(nextMatch?: NextMatchNoticeConfig | null): string {
@@ -18,14 +23,143 @@ function formatNextMatchLine(nextMatch?: NextMatchNoticeConfig | null): string {
   return /^next\s*:/i.test(combined) ? combined : `Next: ${combined}`;
 }
 
+function getHdTitleSizeClass(size: TvTitleFontSize | undefined, compact: boolean): string {
+  if (compact) {
+    switch (size) {
+      case 'sm':
+        return 'text-base sm:text-lg';
+      case 'md':
+        return 'text-lg sm:text-xl';
+      case 'xl':
+        return 'text-2xl sm:text-3xl';
+      case '2xl':
+        return 'text-3xl sm:text-4xl';
+      case 'lg':
+      default:
+        return 'text-xl sm:text-2xl';
+    }
+  }
+  switch (size) {
+    case 'sm':
+      return 'text-lg sm:text-2xl';
+    case 'md':
+      return 'text-xl sm:text-3xl';
+    case 'xl':
+      return 'text-3xl sm:text-5xl';
+    case '2xl':
+      return 'text-4xl sm:text-6xl';
+    case 'lg':
+    default:
+      return 'text-2xl sm:text-4xl';
+  }
+}
+
 export const NoMatchAnimation: React.FC<NoMatchAnimationProps> = ({
   nextMatch,
   compact = false,
   title = 'No Live Match Right Now',
   subtitle = 'Aane wale match ka intezar karein',
-  forceDarkPanel = false
+  forceDarkPanel = false,
+  hideBatBall = true,
+  customTitle,
+  customSubtitle,
+  titleFontSize,
+  titleColor
 }) => {
   const nextLine = formatNextMatchLine(nextMatch);
+  const effectiveTitle = (customTitle || '').trim() || title;
+  const effectiveSubtitle = (customSubtitle || '').trim() || subtitle;
+  const resolvedColor = (titleColor || '').trim() || 'rainbow';
+  const isRainbow = resolvedColor === 'rainbow';
+  const hdTitleSizeClass = getHdTitleSizeClass(titleFontSize || 'lg', compact);
+
+  if (hideBatBall) {
+    return (
+      <div
+        className={`relative w-full flex flex-col items-center justify-center text-center select-none ${
+          compact ? 'py-4 px-3' : 'py-8 px-6'
+        }`}
+      >
+        {/* Subtle Stadium Ambient Glow */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[340px] h-[220px] rounded-full blur-3xl opacity-80"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 50%, rgba(34, 211, 238, 0.22) 0%, rgba(16, 185, 129, 0.14) 45%, rgba(251, 191, 36, 0.10) 70%, transparent 85%)'
+          }}
+        />
+
+        {/* Crisp HD Custom Text Broadcast Card */}
+        <div
+          className={`relative z-10 w-full ${
+            compact ? 'max-w-md rounded-2xl px-4 py-5' : 'max-w-2xl rounded-3xl px-6 py-8 sm:px-10 sm:py-10'
+          } overflow-hidden border shadow-2xl ${
+            forceDarkPanel
+              ? 'bg-gradient-to-b from-slate-900/95 via-[#071327] to-[#040916] border-cyan-400/30 shadow-[0_20px_50px_rgba(0,0,0,0.65)]'
+              : 'bg-white/95 dark:bg-gradient-to-b dark:from-slate-900/95 dark:via-[#071327] dark:to-[#040916] border-slate-300 dark:border-cyan-400/30'
+          }`}
+        >
+          {/* Top HD Accent Bar */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-emerald-400 via-cyan-400 via-amber-400 to-rose-400"
+          />
+
+          <div className="flex items-center justify-center gap-2 mb-3">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
+            <span
+              className={`font-score text-[10px] sm:text-xs font-black uppercase tracking-[0.22em] ${
+                forceDarkPanel ? 'text-cyan-300/90' : 'text-sky-700 dark:text-cyan-300/90'
+              }`}
+            >
+              HD BROADCAST SCREEN
+            </span>
+          </div>
+
+          <h2
+            className={`font-cricket ${hdTitleSizeClass} font-black tracking-tight leading-tight break-words ${
+              isRainbow
+                ? forceDarkPanel
+                  ? 'bg-gradient-to-r from-emerald-300 via-cyan-300 via-amber-300 to-rose-400 bg-clip-text text-transparent'
+                  : 'bg-gradient-to-r from-emerald-700 via-sky-700 to-amber-600 dark:from-emerald-300 dark:via-cyan-300 dark:via-amber-300 dark:to-rose-400 bg-clip-text text-transparent'
+                : ''
+            }`}
+            style={!isRainbow ? { color: resolvedColor } : undefined}
+          >
+            {effectiveTitle}
+          </h2>
+
+          {effectiveSubtitle && (
+            <p
+              className={`mt-2.5 ${
+                compact ? 'text-xs sm:text-sm' : 'text-sm sm:text-base'
+              } font-semibold break-words ${
+                forceDarkPanel ? 'text-slate-300' : 'text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              {effectiveSubtitle}
+            </p>
+          )}
+
+          {nextLine && (
+            <div className="mt-4 flex justify-center">
+              <div
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-score font-bold ${
+                  forceDarkPanel
+                    ? 'bg-white/[0.06] border border-sky-400/35 text-amber-300 shadow-[0_0_18px_rgba(56,189,248,0.12)]'
+                    : 'bg-slate-50 dark:bg-white/[0.06] border border-sky-600/35 dark:border-sky-400/35 text-amber-800 dark:text-amber-300 shadow-sm dark:shadow-[0_0_18px_rgba(56,189,248,0.12)]'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0" />
+                <span>{nextLine}</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -141,14 +275,14 @@ export const NoMatchAnimation: React.FC<NoMatchAnimationProps> = ({
             forceDarkPanel ? 'text-white' : 'text-slate-950 dark:text-white'
           }`}
         >
-          {title}
+          {effectiveTitle}
         </h2>
         <p
           className={`text-sm font-medium ${
             forceDarkPanel ? 'text-slate-300' : 'text-slate-700 dark:text-slate-300'
           }`}
         >
-          {subtitle}
+          {effectiveSubtitle}
         </p>
 
         {nextLine && (

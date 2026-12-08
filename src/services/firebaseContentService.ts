@@ -837,6 +837,9 @@ export function subscribeSiteMonetization(
               typeof d.tvTitleColor === 'string' && /^(rainbow|#[0-9a-fA-F]{6})$/.test(d.tvTitleColor.trim())
                 ? d.tvTitleColor.trim()
                 : 'rainbow',
+            hideBatBallAnimation: d.tvHideBatBallAnimation !== undefined ? Boolean(d.tvHideBatBallAnimation) : true,
+            standbyTitle: clampString(d.tvStandbyTitle, 160),
+            standbySubtitle: clampString(d.tvStandbySubtitle, 240),
             playlist: Array.isArray(d.tvPlaylist)
               ? d.tvPlaylist
                   .filter((item: any) => item && typeof item === 'object' && typeof item.url === 'string' && item.url.trim().length > 0)
@@ -1279,6 +1282,9 @@ export async function saveSiteConfigToFirestore(cfg: MonetizationConfig): Promis
       /^(rainbow|#[0-9a-fA-F]{6})$/.test(cfg.broadcastSettings.tvScreen.titleColor.trim())
         ? cfg.broadcastSettings.tvScreen.titleColor.trim()
         : 'rainbow',
+    tvHideBatBallAnimation: cfg.broadcastSettings?.tvScreen?.hideBatBallAnimation !== false,
+    tvStandbyTitle: clampString(cfg.broadcastSettings?.tvScreen?.standbyTitle || '', 160),
+    tvStandbySubtitle: clampString(cfg.broadcastSettings?.tvScreen?.standbySubtitle || '', 240),
     tvPlaylist: Array.isArray(cfg.broadcastSettings?.tvScreen?.playlist)
       ? cfg.broadcastSettings!.tvScreen!.playlist
           .filter((item) => item && typeof item.url === 'string' && item.url.trim().length > 0 && !item.url.startsWith('data:'))
