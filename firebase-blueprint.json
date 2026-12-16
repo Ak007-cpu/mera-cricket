@@ -184,6 +184,8 @@
         "soundSixUrl": { "type": "string", "minLength": 0, "maxLength": 2000 },
         "soundWicketUrl": { "type": "string", "minLength": 0, "maxLength": 2000 },
         "soundCrowdUrl": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "liveScoreIframeEnabled": { "type": "boolean" },
+        "liveScoreIframeUrl": { "type": "string", "minLength": 0, "maxLength": 2000 },
         "updatedAt": { "type": "string", "format": "date-time" },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 }
       },

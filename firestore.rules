@@ -169,7 +169,9 @@ service cloud.firestore {
         && isOptionalString(data, 'appVersion', 40)
         && (!('gameDownloadEnabled' in data) || data.gameDownloadEnabled is bool)
         && isOptionalString(data, 'gameApkUrl', 2000)
-        && isOptionalString(data, 'gameSizeLabel', 40);
+        && isOptionalString(data, 'gameSizeLabel', 40)
+        && (!('liveScoreIframeEnabled' in data) || data.liveScoreIframeEnabled is bool)
+        && isOptionalString(data, 'liveScoreIframeUrl', 2000);
     }
 
     function isValidSiteHoldAndTv(data) {
@@ -247,6 +249,7 @@ service cloud.firestore {
           'soundEnabled', 'soundObsEnabled', 'soundEffectsVolume', 'soundCrowdVolume',
           'soundVoiceRate', 'soundVoiceVolume',
           'soundFourUrl', 'soundSixUrl', 'soundWicketUrl', 'soundCrowdUrl',
+          'liveScoreIframeEnabled', 'liveScoreIframeUrl',
           'updatedAt', 'updatedBy'
         ])
         && isValidSiteAdsAndSponsor(data)
@@ -393,6 +396,7 @@ service cloud.firestore {
           'soundEnabled', 'soundObsEnabled', 'soundEffectsVolume', 'soundCrowdVolume',
           'soundVoiceRate', 'soundVoiceVolume',
           'soundFourUrl', 'soundSixUrl', 'soundWicketUrl', 'soundCrowdUrl',
+          'liveScoreIframeEnabled', 'liveScoreIframeUrl',
           'updatedAt', 'updatedBy'
         ])
         && incoming().diff(existing()).changedKeys().hasOnly([
@@ -420,6 +424,7 @@ service cloud.firestore {
           'soundEnabled', 'soundObsEnabled', 'soundEffectsVolume', 'soundCrowdVolume',
           'soundVoiceRate', 'soundVoiceVolume',
           'soundFourUrl', 'soundSixUrl', 'soundWicketUrl', 'soundCrowdUrl',
+          'liveScoreIframeEnabled', 'liveScoreIframeUrl',
           'updatedAt', 'updatedBy'
         ]);
       allow delete: if isValidId(configId) && isAdmin();

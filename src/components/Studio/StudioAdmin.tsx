@@ -15,6 +15,7 @@ import {
   MobileAppConfig,
   LiveViewerStats
 } from '../../types/cricket';
+import { extractIframeSrcIfHtml } from '../Common/HoldYouTubePlayer';
 import {
   connectCrexMatch,
   disconnectMatch,
@@ -177,6 +178,7 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
   const [holdSponsorLinkInput, setHoldSponsorLinkInput] = useState<string>('');
   const [announcementTextInput, setAnnouncementTextInput] = useState<string>('');
   const [announcementLinkInput, setAnnouncementLinkInput] = useState<string>('');
+  const [liveScoreIframeUrlInput, setLiveScoreIframeUrlInput] = useState<string>('');
   const [mobileBrandBadgeInput, setMobileBrandBadgeInput] = useState<string>('LIVE CRICKET TV');
   const [polledViewerStats, setPolledViewerStats] = useState<LiveViewerStats | null>(null);
   const [isUploadingApk, setIsUploadingApk] = useState(false);
@@ -235,6 +237,10 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
     targetPanel: true,
     winProbabilityBar: true,
     runRateGraph: true
+  };
+  const liveScoreIframe = siteSettings?.broadcastSettings?.liveScoreIframe || {
+    enabled: false,
+    url: ''
   };
   const appDownload = siteSettings?.broadcastSettings?.appDownload || {
     enabled: true,
@@ -509,6 +515,11 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
       setAnnouncementTextInput((prev) => prev || cloudMonetization.broadcastSettings?.announcement?.text || '');
       setAnnouncementLinkInput((prev) => prev || cloudMonetization.broadcastSettings?.announcement?.linkUrl || '');
     }
+    if (cloudMonetization.broadcastSettings.liveScoreIframe?.url) {
+      setLiveScoreIframeUrlInput(
+        (prev) => prev || cloudMonetization.broadcastSettings?.liveScoreIframe?.url || ''
+      );
+    }
     if (cloudMonetization.broadcastSettings.mobileApp?.brandBadge) {
       setMobileBrandBadgeInput((prev) =>
         prev && prev !== 'LIVE CRICKET TV'
@@ -551,6 +562,7 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
           tvScreen: patch.tvScreen || currentSettings.tvScreen,
           soundSettings: patch.soundSettings || currentSettings.soundSettings,
           announcement: patch.announcement || currentSettings.announcement,
+          liveScoreIframe: patch.liveScoreIframe || currentSettings.liveScoreIframe,
           mobileApp: patch.mobileApp || currentSettings.mobileApp
         }
       },
@@ -773,6 +785,44 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
       }
     } catch (err: any) {
       setStatusMessage({ text: err?.message || 'Failed to save announcement', type: 'error' });
+    } finally {
+      setIsSavingBroadcastWidget(false);
+    }
+  };
+
+  const handleSaveLiveScoreIframe = async (enable: boolean, clear = false) => {
+    if (!isAuthorized || isSavingBroadcastWidget) return;
+    const raw = clear ? '' : liveScoreIframeUrlInput.trim();
+    const extracted = raw ? extractIframeSrcIfHtml(raw).trim() : '';
+    if (enable && (!extracted || !/^(https?:\/\/|\/)/i.test(extracted) || /^(javascript|vbscript|data):/i.test(extracted))) {
+      setStatusMessage({
+        text: 'Valid complete https:// URL ya <iframe src="https://..."></iframe> code paste karein.',
+        type: 'error'
+      });
+      return;
+    }
+    setIsSavingBroadcastWidget(true);
+    try {
+      await persistBroadcastSettings(
+        {
+          liveScoreIframe: {
+            enabled: clear ? false : enable,
+            url: extracted
+          }
+        },
+        clear
+          ? 'External Live Score Screen hata diya gaya — Built-in HD Scoreboard wapas ON!'
+          : enable
+          ? 'External Live Score Iframe Screen Website par Live ho gaya!'
+          : 'External Live Score Iframe Screen band kar diya gaya (Built-in Scoreboard active).'
+      );
+      if (clear) {
+        setLiveScoreIframeUrlInput('');
+      } else if (extracted) {
+        setLiveScoreIframeUrlInput(extracted);
+      }
+    } catch (err: any) {
+      setStatusMessage({ text: err?.message || 'Live Score Iframe save failed', type: 'error' });
     } finally {
       setIsSavingBroadcastWidget(false);
     }
@@ -1516,6 +1566,8 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
   const origin = window.location.origin;
   const broadcastUrl = origin;
   const obsUrl = `${origin}?view=overlay`;
+  const obsDemoUrl = `${origin}?view=overlay&demo=1`;
+  const obsHtmlUrl = `${origin}/obs-overlay.html`;
   const appUrl = `${origin}?view=android`;
   const adminUrl = `${origin}?view=admin`;
 
@@ -3276,7 +3328,7 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
                     OBS Overlay Widgets (?view=overlay)
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    Transparent OBS browser source par har widget ka alag ON/OFF control:
+                    Transparent OBS browser source par CREX + Admin Player Images aur 60fps animations auto-sync hoti hain. Har widget ka alag ON/OFF control:
                   </p>
 
                   <div className="space-y-2 pt-1">
@@ -3319,6 +3371,63 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
                       </div>
                     ))}
                   </div>
+                </div>
+              </div>
+
+              {/* External Live Score Iframe Screen Replacement */}
+              <div className="bg-slate-950/90 border border-cyan-500/30 rounded-xl p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-black text-cyan-200 flex items-center gap-1.5">
+                      <Tv className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>External Live Score Screen (&lt;iframe&gt; Replacement)</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Left Live Score screen ki jagah apna external <code className="text-cyan-300">&lt;iframe src=&quot;https://...&quot;&gt;</code> URL lagayein — Right side wali <strong>Advertisement Screen</strong> apni jagah chalti rahegi. (Note: <code className="text-amber-300">ais-pre-*.run.app</code> AI Studio preview links Google security se iframe mein block hotay hain — <code className="text-emerald-300">.ai.studio</code> ya Render link use karein.)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={liveScoreIframe.enabled}
+                    disabled={isSavingBroadcastWidget}
+                    onClick={() => handleSaveLiveScoreIframe(!liveScoreIframe.enabled)}
+                    className={`px-3 py-1 rounded-md text-[11px] font-black uppercase border transition-all disabled:opacity-50 ${
+                      liveScoreIframe.enabled
+                        ? 'bg-emerald-600 text-white border-emerald-400'
+                        : 'bg-slate-900 text-slate-400 border-slate-700'
+                    }`}
+                  >
+                    {liveScoreIframe.enabled ? 'EXTERNAL ON' : 'BUILT-IN SCORE'}
+                  </button>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={liveScoreIframeUrlInput}
+                    onChange={(e) => setLiveScoreIframeUrlInput(e.target.value)}
+                    placeholder='Paste full <iframe src="https://...run.app"></iframe> or https://... URL'
+                    className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={isSavingBroadcastWidget || !liveScoreIframeUrlInput.trim()}
+                    onClick={() => handleSaveLiveScoreIframe(true)}
+                    className="px-3.5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black shrink-0 disabled:opacity-50"
+                  >
+                    Apply Iframe
+                  </button>
+                  {(liveScoreIframe.enabled || liveScoreIframe.url) && (
+                    <button
+                      type="button"
+                      disabled={isSavingBroadcastWidget}
+                      onClick={() => handleSaveLiveScoreIframe(false, true)}
+                      className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold shrink-0 disabled:opacity-50"
+                    >
+                      Reset
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -4572,27 +4681,55 @@ export const StudioAdmin: React.FC<StudioAdminProps> = ({
           <div className="bg-slate-950 p-3.5 rounded-xl border border-purple-500/30 flex flex-col justify-between space-y-3">
             <div>
               <div className="flex items-center gap-2 font-bold text-white text-sm">
-                <Tv className="w-4 h-4 text-purple-400" /> OBS Overlay
+                <Tv className="w-4 h-4 text-purple-400" /> OBS Overlay (Player Photos)
               </div>
               <p className="text-[11px] text-slate-400 mt-1">
-                Transparent lower-third for OBS Studio (?view=overlay).
+                Transparent 1920×1080 lower-third with auto CREX &amp; Admin player images (?view=overlay).
               </p>
             </div>
-            <div className="flex items-center gap-1.5">
-              <a
-                href={obsUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="flex-1 py-1.5 text-center rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition-all"
-              >
-                Open OBS
-              </a>
-              <button
-                onClick={() => copyToClipboard(obsUrl, 'obs')}
-                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-mono"
-              >
-                {copiedUrl === 'obs' ? 'Copied!' : 'Copy'}
-              </button>
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <a
+                  href={obsUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex-1 py-1.5 text-center rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition-all whitespace-nowrap"
+                >
+                  Open OBS
+                </a>
+                <button
+                  type="button"
+                  onClick={() => copyToClipboard(obsUrl, 'obs')}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-mono whitespace-nowrap"
+                >
+                  {copiedUrl === 'obs' ? 'Copied!' : 'Copy'}
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <a
+                  href={obsDemoUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex-1 py-1 text-center rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] font-semibold transition-all whitespace-nowrap"
+                >
+                  Demo (?demo=1)
+                </a>
+                <a
+                  href={obsHtmlUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex-1 py-1 text-center rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 text-[11px] font-semibold transition-all whitespace-nowrap"
+                >
+                  1920 HTML
+                </a>
+                <button
+                  type="button"
+                  onClick={() => copyToClipboard(obsHtmlUrl, 'obs_html')}
+                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-mono whitespace-nowrap"
+                >
+                  {copiedUrl === 'obs_html' ? 'Copied!' : 'Copy'}
+                </button>
+              </div>
             </div>
           </div>
 

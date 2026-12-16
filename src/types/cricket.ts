@@ -704,6 +704,10 @@ export interface BroadcastSettingsConfig {
   matchTimer?: MatchTimerConfig;
   tvScreen?: TvScreenConfig;
   soundSettings?: SoundSettingsConfig;
+  liveScoreIframe?: {
+    enabled: boolean;
+    url: string;
+  };
 }
 
 export type NewsCategory =

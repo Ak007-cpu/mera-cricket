@@ -48,6 +48,15 @@ interface LocalCmsBackup {
   siteMonetization?: Partial<MonetizationConfig> | null;
 }
 
+function isLegacyAutoIframeUrl(url?: string): boolean {
+  if (!url) return false;
+  const lower = url.toLowerCase();
+  return (
+    lower.includes('broadcast-cricket-scoreboard-obs-studio-controlle.ai.studio') ||
+    lower.includes('ais-pre-fyurhoyekngsdc47w22emx')
+  );
+}
+
 function readBackup(): LocalCmsBackup {
   if (typeof window === 'undefined') {
     return { players: [], teams: [], news: [], blogs: [], mediaLibrary: [], videoSources: [] };
@@ -56,6 +65,13 @@ function readBackup(): LocalCmsBackup {
     const raw = localStorage.getItem(BACKUP_STORAGE_KEY);
     if (!raw) return { players: [], teams: [], news: [], blogs: [], mediaLibrary: [], videoSources: [] };
     const parsed = JSON.parse(raw);
+    const siteMonetization = parsed?.siteMonetization || null;
+    if (
+      siteMonetization?.broadcastSettings?.liveScoreIframe &&
+      isLegacyAutoIframeUrl(siteMonetization.broadcastSettings.liveScoreIframe.url)
+    ) {
+      siteMonetization.broadcastSettings.liveScoreIframe = { enabled: false, url: '' };
+    }
     return {
       players: Array.isArray(parsed?.players) ? parsed.players : [],
       teams: Array.isArray(parsed?.teams) ? parsed.teams : [],
@@ -63,7 +79,7 @@ function readBackup(): LocalCmsBackup {
       blogs: Array.isArray(parsed?.blogs) ? parsed.blogs : [],
       mediaLibrary: Array.isArray(parsed?.mediaLibrary) ? parsed.mediaLibrary : [],
       videoSources: Array.isArray(parsed?.videoSources) ? parsed.videoSources : [],
-      siteMonetization: parsed?.siteMonetization || null
+      siteMonetization
     };
   } catch {
     return { players: [], teams: [], news: [], blogs: [], mediaLibrary: [], videoSources: [] };
@@ -639,7 +655,14 @@ export const ContentProvider: React.FC<{ children: React.ReactNode }> = ({ child
             holdScreen: cb?.holdScreen || sb.holdScreen,
             matchTimer: cb?.matchTimer || sb.matchTimer,
             tvScreen: cb?.tvScreen || sb.tvScreen,
-            soundSettings: cb?.soundSettings || sb.soundSettings
+            soundSettings: cb?.soundSettings || sb.soundSettings,
+            liveScoreIframe: (() => {
+              const candidate = cb?.liveScoreIframe || sb.liveScoreIframe;
+              if (!candidate || isLegacyAutoIframeUrl(candidate.url)) {
+                return { enabled: false, url: '' };
+              }
+              return candidate;
+            })()
           }
         : cb || base.broadcastSettings;
 

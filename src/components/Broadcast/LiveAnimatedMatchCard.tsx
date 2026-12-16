@@ -1,6 +1,11 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { MatchState } from '../../types/cricket';
 import { ActiveAutoBallEvent } from '../../hooks/useAutoBallAnimation';
+import { TeamFlag } from '../TeamFlag';
+import { resolvePlayerProfile } from '../../data/playersRegistry';
+import { useOptionalContent } from '../../context/ContentContext';
+import { getStoredPlayerPhoto, MEDIA_UPDATED_EVENT } from '../../utils/mediaStorage';
+import stadiumBackdropImg from '../../assets/images/cricket_stadium_backdrop_1797398188830.jpg';
 
 interface LiveAnimatedMatchCardProps {
   match: MatchState;
@@ -12,25 +17,399 @@ interface LiveAnimatedMatchCardProps {
   topTv?: boolean;
   compactDual?: boolean;
   isVoiceSpeaking?: boolean;
+  winProbabilityEnabled?: boolean;
+  winProbabilityOverride?: {
+    enabled: boolean;
+    battingTeamPct: number;
+  };
 }
 
-function getShortPlayerTag(shortName?: string, fullName?: string): string {
-  const s = (shortName || '').trim();
-  if (s && s.length <= 14) return s;
-  const f = (fullName || '').trim();
-  if (!f) return '';
-  const parts = f.split(/\s+/);
-  if (parts.length === 1) return parts[0].slice(0, 13);
-  return `${parts[0][0]}. ${parts[parts.length - 1]}`.slice(0, 14);
+function isBrokenPlaceholderUrl(url?: string): boolean {
+  if (!url) return true;
+  const trimmed = url.trim();
+  if (!trimmed) return true;
+  return (
+    trimmed.includes('images.icc-cricket.com/image/upload/t_player-headshot-portrait/prd/assets/players/generic/male/') ||
+    trimmed.includes('icc-cricket.com')
+  );
 }
 
-function extractDismissedBatterName(event: ActiveAutoBallEvent | null, fallbackName: string): string {
-  if (!event || event.type !== 'wicket') return '';
-  const raw = (event.subline || '').split('•')[0]?.trim();
-  if (!raw) return fallbackName;
-  // Strip score suffix like "45 (32b)" if present
-  return raw.replace(/\s+\d+\s*\(\d+b\)\s*$/i, '').trim() || fallbackName;
+function getInitials(name: string): string {
+  return (name || 'CR')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((part) => part[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
 }
+
+function clampPct(n: number): number {
+  return Math.max(2, Math.min(98, Math.round(n)));
+}
+
+export function computeDynamicWinProbability(match: MatchState): { battingPct: number; bowlingPct: number } {
+  const { battingTeam, bowlingTeam, currentInnings, target, gameState, currentRunRate, requiredRunRate, remainingBalls, matchType } = match;
+
+  if (gameState === 'completed') {
+    const statusLower = (match.statusText || '').toLowerCase();
+    const batName = (battingTeam.name || '').toLowerCase();
+    const bowlName = (bowlingTeam.name || '').toLowerCase();
+    if (statusLower.includes('tied')) return { battingPct: 50, bowlingPct: 50 };
+    if (batName && statusLower.includes(batName)) return { battingPct: 100, bowlingPct: 0 };
+    if (bowlName && statusLower.includes(bowlName)) return { battingPct: 0, bowlingPct: 100 };
+    if (target && battingTeam.score.runs >= target) return { battingPct: 100, bowlingPct: 0 };
+    if (target && battingTeam.score.runs < target) return { battingPct: 0, bowlingPct: 100 };
+  }
+
+  if (currentInnings === 2 && target && target > 0) {
+    if (battingTeam.score.runs >= target) return { battingPct: 100, bowlingPct: 0 };
+    const wicketsInHand = Math.max(0, 10 - (battingTeam.score.wickets || 0));
+    const req = Math.max(0, target - battingTeam.score.runs);
+    const balls = Math.max(1, remainingBalls ?? 1);
+    const rrr = requiredRunRate ?? (req / balls) * 6;
+    const parRrr = matchType === 'T10' ? 10.5 : matchType === 'ODI' ? 6.2 : matchType === 'TEST' ? 4.2 : 8.5;
+    const rateEdge = (parRrr - rrr) * 5.2;
+    const wicketEdge = (wicketsInHand - 5) * 4.5;
+    const battingPct = clampPct(52 + rateEdge + wicketEdge);
+    return { battingPct, bowlingPct: 100 - battingPct };
+  }
+
+  const parCrr = matchType === 'T10' ? 10.0 : matchType === 'ODI' ? 5.6 : matchType === 'TEST' ? 3.5 : 8.0;
+  const crrEdge = ((currentRunRate || parCrr) - parCrr) * 3.8;
+  const wicketPenalty = (battingTeam.score.wickets || 0) * 2.9;
+  const battingPct = clampPct(54 + crrEdge - wicketPenalty);
+  return { battingPct, bowlingPct: 100 - battingPct };
+}
+
+export function getBroadcastStatusTheme(gameState: MatchState['gameState']) {
+  switch (gameState) {
+    case 'live':
+      return {
+        label: 'LIVE',
+        classes: 'bg-gradient-to-r from-red-600 via-rose-600 to-red-700 border-rose-300/60 text-white'
+      };
+    case 'innings_break':
+      return {
+        label: 'BREAK',
+        classes: 'bg-gradient-to-r from-amber-600 via-amber-500 to-amber-600 border-amber-200/70 text-slate-950'
+      };
+    case 'delayed':
+      return {
+        label: 'DELAYED',
+        classes: 'bg-gradient-to-r from-amber-700 via-orange-600 to-amber-700 border-amber-300/60 text-white'
+      };
+    case 'completed':
+      return {
+        label: 'FINAL',
+        classes: 'bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 border-emerald-200/60 text-white'
+      };
+    default:
+      return {
+        label: 'MATCH CENTER',
+        classes: 'bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 border-blue-300/60 text-white'
+      };
+  }
+}
+
+export type BallPillKind = 'dot' | 'run' | 'four' | 'six' | 'wicket' | 'wide' | 'noball' | 'bye';
+
+export function classifyBroadcastBall(ball: MatchState['recentBalls'][number]): { label: string; kind: BallPillKind } {
+  if (ball.isWicket) return { label: 'W', kind: 'wicket' };
+  if (ball.isSix) return { label: '6', kind: 'six' };
+  if (ball.isFour) return { label: '4', kind: 'four' };
+  if (ball.isExtra && ball.extraType === 'wide') {
+    return { label: ball.runs > 1 ? `WD+${ball.runs - 1}` : 'WD', kind: 'wide' };
+  }
+  if (ball.isExtra && ball.extraType === 'no-ball') {
+    return { label: ball.runs > 1 ? `NB+${ball.runs - 1}` : 'NB', kind: 'noball' };
+  }
+  if (ball.isExtra && (ball.extraType === 'leg-bye' || ball.extraType === 'bye')) {
+    return { label: `${ball.runs}${ball.extraType === 'leg-bye' ? 'LB' : 'B'}`, kind: 'bye' };
+  }
+  if (ball.runs === 0) return { label: '0', kind: 'dot' };
+  return { label: String(ball.runs), kind: 'run' };
+}
+
+export function getBroadcastBallBadgeClasses(kind: BallPillKind): string {
+  switch (kind) {
+    case 'wicket':
+      return 'bg-gradient-to-br from-rose-500 to-red-700 border-rose-200 text-white shadow-[0_0_10px_rgba(244,63,94,0.65)]';
+    case 'six':
+      return 'bg-gradient-to-br from-amber-400 to-yellow-500 border-yellow-100 text-slate-950 shadow-[0_0_10px_rgba(250,204,21,0.7)]';
+    case 'four':
+      return 'bg-gradient-to-br from-blue-500 to-indigo-700 border-blue-200 text-white shadow-[0_0_10px_rgba(59,130,246,0.6)]';
+    case 'wide':
+      return 'bg-cyan-950/95 border-cyan-400/70 text-cyan-200';
+    case 'noball':
+      return 'bg-orange-950/95 border-orange-400/70 text-orange-200';
+    case 'bye':
+      return 'bg-slate-800/95 border-slate-500/70 text-slate-200';
+    case 'run':
+      return 'bg-emerald-950/95 border-emerald-400/65 text-emerald-200';
+    default:
+      return 'bg-slate-900/95 border-slate-600/80 text-slate-300';
+  }
+}
+
+interface BroadcastPlayerCutoutProps {
+  playerId?: string;
+  name: string;
+  teamCode?: string;
+  imageUrl?: string;
+  accentHex: string;
+  compact?: boolean;
+}
+
+export const BroadcastPlayerCutout: React.FC<BroadcastPlayerCutoutProps> = ({
+  playerId,
+  name,
+  teamCode = 'CRX',
+  imageUrl: directImageUrl,
+  accentHex,
+  compact = false
+}) => {
+  const contentCtx = useOptionalContent();
+  const [mediaVersion, setMediaVersion] = useState(0);
+  const [candidateIdx, setCandidateIdx] = useState(0);
+
+  useEffect(() => {
+    const handler = () => setMediaVersion((v) => v + 1);
+    window.addEventListener(MEDIA_UPDATED_EVENT, handler);
+    window.addEventListener('storage', handler);
+    return () => {
+      window.removeEventListener(MEDIA_UPDATED_EVENT, handler);
+      window.removeEventListener('storage', handler);
+    };
+  }, []);
+
+  const profile = resolvePlayerProfile(playerId, name, teamCode);
+  const cloudOverride = contentCtx?.findManagedPlayerOverride(playerId, name, teamCode);
+  const storedPhoto = getStoredPlayerPhoto(name, teamCode);
+  const proxyUrl = name
+    ? `/api/player/photo?name=${encodeURIComponent(name)}&team=${encodeURIComponent(teamCode || 'CRX')}`
+    : '';
+
+  const candidates = useMemo(() => {
+    const rawOrder = [
+      cloudOverride?.imageUrl,
+      storedPhoto,
+      directImageUrl,
+      profile?.imageUrl,
+      proxyUrl
+    ];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const raw of rawOrder) {
+      if (!raw || isBrokenPlaceholderUrl(raw)) continue;
+      const clean = raw.trim();
+      if (seen.has(clean)) continue;
+      seen.add(clean);
+      list.push(clean);
+    }
+    return list;
+  }, [cloudOverride?.imageUrl, storedPhoto, directImageUrl, profile?.imageUrl, proxyUrl, mediaVersion]);
+
+  const identityKey = `${name}|${teamCode}|${candidates[0] || ''}`;
+  useEffect(() => {
+    setCandidateIdx(0);
+  }, [identityKey]);
+
+  const activeSrc = candidates[candidateIdx];
+
+  return (
+    <div
+      className={`relative shrink-0 overflow-hidden flex items-end justify-center ${
+        compact ? 'w-[50px] sm:w-[58px] h-[68px] sm:h-[78px]' : 'w-[62px] sm:w-[76px] xl:w-[86px] h-[82px] sm:h-[96px] xl:h-[108px]'
+      }`}
+    >
+      <div
+        className="absolute inset-x-1 bottom-0 top-2 rounded-t-full opacity-45 blur-md pointer-events-none"
+        style={{ background: `radial-gradient(circle at 50% 40%, ${accentHex}, transparent 72%)` }}
+      />
+      {activeSrc ? (
+        <img
+          src={activeSrc}
+          alt={name}
+          referrerPolicy="no-referrer"
+          onError={() => setCandidateIdx((prev) => prev + 1)}
+          className="relative z-10 w-full h-full object-cover object-top drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)]"
+          style={{
+            WebkitMaskImage: 'linear-gradient(to bottom, rgba(0,0,0,1) 78%, rgba(0,0,0,0) 100%)',
+            maskImage: 'linear-gradient(to bottom, rgba(0,0,0,1) 78%, rgba(0,0,0,0) 100%)'
+          }}
+        />
+      ) : (
+        <div
+          className={`relative z-10 rounded-t-lg bg-gradient-to-b from-slate-700/80 to-slate-900/95 border border-white/15 flex items-center justify-center text-white/85 font-display font-bold ${
+            compact ? 'w-11 h-14 text-base' : 'w-14 h-[76px] text-xl'
+          }`}
+        >
+          {getInitials(name)}
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface StadiumBackdropProps {
+  animationsEnabled: boolean;
+}
+
+export const StadiumBackdrop: React.FC<StadiumBackdropProps> = ({ animationsEnabled }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !animationsEnabled) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const width = 1280;
+    const height = 720;
+    let rafId = 0;
+
+    interface Flash {
+      x: number;
+      y: number;
+      radius: number;
+      life: number;
+      maxLife: number;
+      isWarm: boolean;
+    }
+
+    const flashes: Flash[] = [];
+    const motes = Array.from({ length: 30 }, () => ({
+      x: Math.random() * width,
+      y: Math.random() * height * 0.72,
+      vx: (Math.random() - 0.35) * 0.38,
+      vy: (Math.random() - 0.5) * 0.2,
+      size: 1 + Math.random() * 1.8,
+      alpha: 0.14 + Math.random() * 0.32
+    }));
+
+    const spawnFlash = () => {
+      const zone = Math.random();
+      let x = Math.random() * width;
+      let y = 270 + Math.random() * 160;
+      if (zone < 0.35) {
+        x = 40 + Math.random() * 300;
+        y = 260 + Math.random() * 220;
+      } else if (zone < 0.7) {
+        x = 940 + Math.random() * 300;
+        y = 260 + Math.random() * 220;
+      } else {
+        x = 310 + Math.random() * 660;
+        y = 240 + Math.random() * 90;
+      }
+      flashes.push({
+        x,
+        y,
+        radius: 2 + Math.random() * 3.5,
+        life: 0,
+        maxLife: 18 + Math.floor(Math.random() * 24),
+        isWarm: Math.random() > 0.65
+      });
+    };
+
+    let tick = 0;
+    const render = () => {
+      tick += 1;
+      ctx.clearRect(0, 0, width, height);
+      if (tick % 7 === 0 && flashes.length < 20) spawnFlash();
+
+      for (let i = flashes.length - 1; i >= 0; i--) {
+        const f = flashes[i];
+        f.life += 1;
+        const progress = f.life / f.maxLife;
+        const intensity = Math.sin(progress * Math.PI);
+        const grad = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.radius * 3.2);
+        grad.addColorStop(
+          0,
+          f.isWarm ? `rgba(255, 244, 200, ${0.95 * intensity})` : `rgba(255, 255, 255, ${0.95 * intensity})`
+        );
+        grad.addColorStop(
+          0.4,
+          f.isWarm ? `rgba(253, 224, 71, ${0.45 * intensity})` : `rgba(186, 230, 253, ${0.45 * intensity})`
+        );
+        grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.radius * 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        if (f.life >= f.maxLife) flashes.splice(i, 1);
+      }
+
+      for (const m of motes) {
+        m.x += m.vx;
+        m.y += m.vy;
+        if (m.x < 0) m.x = width;
+        if (m.x > width) m.x = 0;
+        if (m.y < 0) m.y = height * 0.72;
+        if (m.y > height * 0.72) m.y = 0;
+        ctx.fillStyle = `rgba(226, 242, 255, ${m.alpha})`;
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, m.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      rafId = window.requestAnimationFrame(render);
+    };
+
+    rafId = window.requestAnimationFrame(render);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [animationsEnabled]);
+
+  return (
+    <div className="absolute inset-0 overflow-hidden pointer-events-none bg-slate-950">
+      <img
+        src={stadiumBackdropImg}
+        alt="Animated International Cricket Stadium"
+        referrerPolicy="no-referrer"
+        className={`w-full h-full object-cover ${animationsEnabled ? 'stadium-camera-drift' : ''}`}
+      />
+      <div
+        className={`absolute -top-12 left-[8%] w-[34%] h-[85%] opacity-30 ${
+          animationsEnabled ? 'stadium-beam-left' : ''
+        }`}
+        style={{
+          background:
+            'linear-gradient(180deg, rgba(255,255,255,0.42) 0%, rgba(186,230,253,0.14) 55%, rgba(0,0,0,0) 100%)',
+          clipPath: 'polygon(35% 0%, 65% 0%, 100% 100%, 0% 100%)'
+        }}
+      />
+      <div
+        className={`absolute -top-12 right-[8%] w-[34%] h-[85%] opacity-30 ${
+          animationsEnabled ? 'stadium-beam-right' : ''
+        }`}
+        style={{
+          background:
+            'linear-gradient(180deg, rgba(255,255,255,0.42) 0%, rgba(186,230,253,0.14) 55%, rgba(0,0,0,0) 100%)',
+          clipPath: 'polygon(35% 0%, 65% 0%, 100% 100%, 0% 100%)'
+        }}
+      />
+      <div
+        className={`absolute inset-x-0 top-10 h-[55%] opacity-35 ${
+          animationsEnabled ? 'stadium-mist-drift' : ''
+        }`}
+        style={{
+          background:
+            'radial-gradient(ellipse 45% 55% at 30% 45%, rgba(148,163,184,0.35), transparent 70%), radial-gradient(ellipse 50% 55% at 72% 40%, rgba(186,230,253,0.28), transparent 72%)'
+        }}
+      />
+      {animationsEnabled && (
+        <canvas
+          ref={canvasRef}
+          width={1280}
+          height={720}
+          className="absolute inset-0 w-full h-full"
+        />
+      )}
+      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/50" />
+    </div>
+  );
+};
 
 export const LiveAnimatedMatchCard: React.FC<LiveAnimatedMatchCardProps> = ({
   match,
@@ -41,584 +420,573 @@ export const LiveAnimatedMatchCard: React.FC<LiveAnimatedMatchCardProps> = ({
   compact = false,
   topTv = false,
   compactDual = false,
-  isVoiceSpeaking = false
+  isVoiceSpeaking = false,
+  winProbabilityEnabled = true,
+  winProbabilityOverride
 }) => {
-  const { battingTeam, striker, nonStriker, currentBowler, recentBalls } = match;
-  const isLive = match.gameState === 'live';
-
-  // Ensure bowler & fielder jersey always contrasts visibly against batting jersey
+  const { battingTeam, bowlingTeam, striker, nonStriker, currentBowler, recentBalls } = match;
   const resolvedBowlingColor =
     bowlingColor.toLowerCase() === battingColor.toLowerCase() ? '#38bdf8' : bowlingColor;
 
+  const statusTheme = getBroadcastStatusTheme(match.gameState);
+  const hasDls =
+    Boolean(match.dlsDetails?.applied) ||
+    Boolean(match.statusText && match.statusText.toUpperCase().includes('DLS'));
+
+  const winProb = useMemo(() => {
+    if (winProbabilityOverride?.enabled) {
+      const batPct = clampPct(winProbabilityOverride.battingTeamPct);
+      return { battingPct: batPct, bowlingPct: 100 - batPct };
+    }
+    return computeDynamicWinProbability(match);
+  }, [match, winProbabilityOverride]);
+
+  const groupedRecentOvers = useMemo(() => {
+    if (!Array.isArray(recentBalls) || recentBalls.length === 0) return [];
+    const byOver = new Map<number, MatchState['recentBalls']>();
+    for (const ball of recentBalls) {
+      const ov = Number.isFinite(ball.overNumber) ? ball.overNumber : 0;
+      const list = byOver.get(ov) || [];
+      list.push(ball);
+      byOver.set(ov, list);
+    }
+    return Array.from(byOver.entries())
+      .sort((a, b) => b[0] - a[0])
+      .slice(0, 2)
+      .map(([overNumber, balls]) => {
+        const ordered = [...balls].reverse();
+        const totalRuns = ordered.reduce((sum, b) => sum + (Number(b.runs) || 0), 0);
+        return {
+          overNumber,
+          balls: ordered,
+          totalRuns
+        };
+      });
+  }, [recentBalls]);
+
   const evType = animationsEnabled && activeBallEvent ? activeBallEvent.type : null;
-  const isDelivery = evType !== null;
-  const shouldIdle = animationsEnabled && !isDelivery;
+  const animKey = activeBallEvent?.key ? `ev-${activeBallEvent.key}` : 'calm';
 
-  const isOddRun = evType === 'single' || evType === 'three';
-  const isTwoRuns = evType === 'two';
-  const isRunScoring = isOddRun || isTwoRuns;
-  const isBoundary = evType === 'four' || evType === 'six';
-  const isDot = evType === 'dot';
-  const isWicket = evType === 'wicket';
-  const isWide = evType === 'wide';
-  const isNoBall = evType === 'no-ball';
-  const isBye = evType === 'bye' || evType === 'leg-bye';
-
-  const bowlerTag = getShortPlayerTag(currentBowler.shortName, currentBowler.name);
-  const strikerTag = getShortPlayerTag(striker.shortName, striker.name);
-  const dismissedName = extractDismissedBatterName(activeBallEvent, strikerTag || striker.name);
-
-  const bowlerGroupClass = isDelivery ? 'card-bowler-run' : shouldIdle ? 'card-idle-bowler' : '';
-  const bowlerArmClass = isDelivery ? 'card-bowler-arm' : shouldIdle ? 'card-idle-bowler-arm' : '';
-
-  const strikerRunnerClass = isOddRun
-    ? 'card-runner-odd-a'
-    : isTwoRuns
-    ? 'card-runner-two-a'
-    : isWicket
-    ? 'card-batter-walkoff'
-    : shouldIdle
-    ? 'card-idle-batter'
-    : '';
-  const nonStrikerRunnerClass = isOddRun
-    ? 'card-runner-odd-b'
-    : isTwoRuns
-    ? 'card-runner-two-b'
-    : shouldIdle
-    ? 'card-idle-nonstriker'
-    : '';
-  const batterHeadClass = isWicket ? 'card-head-bow' : '';
-  const batActionClass = isDot
-    ? 'card-batter-defend'
-    : isRunScoring || isBoundary || isBye
-    ? 'card-batter-swing'
-    : shouldIdle
-    ? 'card-idle-bat'
-    : '';
-
-  const fielderAClass = isRunScoring || isBoundary ? 'card-fielder-chase-a' : shouldIdle ? 'card-idle-fielder-a' : '';
-  const fielderBClass = isRunScoring || isBoundary ? 'card-fielder-chase-b' : shouldIdle ? 'card-idle-fielder-b' : '';
-  const fielderCClass = isRunScoring || isBoundary ? 'card-fielder-chase-c' : shouldIdle ? 'card-idle-fielder-c' : '';
-
-  const ballAnimClass = isDot
-    ? 'card-ball-dot'
-    : isRunScoring || isBye
-    ? 'card-ball-run'
-    : evType === 'four'
-    ? 'card-ball-four'
-    : evType === 'six'
-    ? 'card-ball-six'
-    : isWicket
-    ? 'card-ball-wicket'
-    : isWide || isNoBall
-    ? 'card-ball-wide'
-    : '';
-
-  const flashConfig =
-    evType === 'four'
+  const eventBanner =
+    evType === 'wicket'
       ? {
-          bg: 'rgba(37, 99, 235, 0.52)',
-          bigBadge: '4',
-          label: 'FOUR!',
-          sub: strikerTag ? `${strikerTag} smashes 4 runs` : 'Boundary 4 Runs',
-          accent: 'text-white border-blue-300 bg-blue-600/95 shadow-[0_0_24px_rgba(37,99,235,0.75)]'
+          text: 'WICKET!',
+          classes: 'bg-gradient-to-r from-red-700 via-rose-600 to-red-700 border-rose-200 text-white'
         }
       : evType === 'six'
       ? {
-          bg: 'rgba(245, 158, 11, 0.55)',
-          bigBadge: '6',
-          label: 'SIX!',
-          sub: strikerTag ? `${strikerTag} sends it flying!` : 'Maximum 6 Runs',
-          accent: 'text-slate-950 border-amber-200 bg-amber-400/95 shadow-[0_0_26px_rgba(251,191,36,0.85)]'
+          text: 'MAXIMUM SIX!',
+          classes: 'bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 border-yellow-100 text-slate-950'
         }
-      : isWicket
+      : evType === 'four'
       ? {
-          bg: 'rgba(225, 29, 72, 0.56)',
-          bigBadge: 'W',
-          label: 'WICKET DOWN!',
-          sub: dismissedName ? `OUT: ${dismissedName}` : 'Batter Dismissed',
-          accent: 'text-white border-rose-200 bg-rose-600/95 shadow-[0_0_26px_rgba(225,29,72,0.85)]'
+          text: 'BOUNDARY FOUR!',
+          classes: 'bg-gradient-to-r from-cyan-500 via-blue-600 to-cyan-500 border-cyan-100 text-white'
         }
-      : isWide
+      : evType === 'wide'
       ? {
-          bg: '',
-          bigBadge: 'WD',
-          label: activeBallEvent?.headline || 'WIDE BALL!',
-          sub: 'Extra Run + Re-bowl',
-          accent: 'text-cyan-100 border-cyan-400/80 bg-cyan-950/90'
+          text: 'WIDE BALL',
+          classes: 'bg-gradient-to-r from-cyan-700 via-sky-600 to-cyan-700 border-cyan-200 text-white'
         }
-      : isNoBall
+      : evType === 'no-ball'
       ? {
-          bg: '',
-          bigBadge: 'NB',
-          label: activeBallEvent?.headline || 'NO BALL!',
-          sub: 'Free Hit Coming Up',
-          accent: 'text-orange-100 border-orange-400/80 bg-orange-950/90'
-        }
-      : isRunScoring
-      ? {
-          bg: '',
-          bigBadge: evType === 'single' ? '1' : evType === 'two' ? '2' : '3',
-          label: evType === 'single' ? '1 RUN' : evType === 'two' ? '2 RUNS' : '3 RUNS',
-          sub: strikerTag ? `${strikerTag} runs hard` : 'Quick Running',
-          accent: 'text-emerald-100 border-emerald-400/75 bg-emerald-950/90 shadow-[0_0_16px_rgba(16,185,129,0.4)]'
-        }
-      : isBye
-      ? {
-          bg: '',
-          bigBadge: 'B',
-          label: activeBallEvent?.headline || 'BYE RUN',
-          sub: 'Extras Added',
-          accent: 'text-slate-100 border-slate-400/70 bg-slate-900/90'
-        }
-      : isDot
-      ? {
-          bg: '',
-          bigBadge: '0',
-          label: 'DOT BALL',
-          sub: bowlerTag ? `${bowlerTag} keeps it tight` : 'No Run',
-          accent: 'text-slate-100 border-slate-500/75 bg-slate-900/90'
+          text: 'NO BALL · FREE HIT',
+          classes: 'bg-gradient-to-r from-orange-600 via-amber-600 to-orange-600 border-amber-200 text-white'
         }
       : null;
 
-  // Persistent last-ball indicator shown calmly between deliveries
-  const latestBall = recentBalls?.[0];
-  const lastBallSummary = !flashConfig && latestBall
-    ? latestBall.isWicket
-      ? { text: 'WICKET DOWN', badgeClass: 'bg-rose-600/90 border-rose-300/70 text-white' }
-      : latestBall.isSix
-      ? { text: '6 • SIX', badgeClass: 'bg-amber-400/95 border-amber-200 text-slate-950' }
-      : latestBall.isFour
-      ? { text: '4 • FOUR', badgeClass: 'bg-blue-600/90 border-blue-300/70 text-white' }
-      : latestBall.isExtra && latestBall.extraType === 'wide'
-      ? { text: latestBall.runs > 1 ? `WIDE +${latestBall.runs}` : 'WIDE', badgeClass: 'bg-cyan-900/90 border-cyan-400/60 text-cyan-100' }
-      : latestBall.isExtra && latestBall.extraType === 'no-ball'
-      ? { text: latestBall.runs > 1 ? `NO BALL +${latestBall.runs}` : 'NO BALL', badgeClass: 'bg-orange-900/90 border-orange-400/60 text-orange-100' }
-      : latestBall.runs === 0
-      ? { text: 'DOT BALL', badgeClass: 'bg-slate-900/85 border-slate-600 text-slate-200' }
-      : {
-          text: `${latestBall.runs} ${latestBall.runs === 1 ? 'RUN' : 'RUNS'}`,
-          badgeClass: 'bg-emerald-900/90 border-emerald-400/60 text-emerald-100'
-        }
-    : null;
+  const bowlingTeamHasBatted =
+    bowlingTeam.score.runs > 0 ||
+    bowlingTeam.score.wickets > 0 ||
+    bowlingTeam.score.overs > 0 ||
+    bowlingTeam.score.balls > 0;
 
-  const animKey = activeBallEvent?.key ? `ev-${activeBallEvent.key}` : 'calm';
+  const matchTitleText =
+    match.title?.trim() ||
+    `${battingTeam.name || battingTeam.code} vs ${bowlingTeam.name || bowlingTeam.code}${match.matchType ? ` · ${match.matchType}` : ''}`;
+  const venueSubText = [match.series, match.venue].filter(Boolean).join(' · ') || 'LIVE INTERNATIONAL BROADCAST';
+
+  const strikerSr = Number.isFinite(striker.strikeRate) ? striker.strikeRate : 0;
+  const nonStrikerSr = Number.isFinite(nonStriker.strikeRate) ? nonStriker.strikeRate : 0;
+  const bowlerEcon = Number.isFinite(currentBowler.economy) ? currentBowler.economy : 0;
+  const crrValue = Number.isFinite(match.currentRunRate) ? match.currentRunRate : 0;
 
   return (
     <div
-      className={`bg-[#0a1329]/92 backdrop-blur-md border border-slate-700/80 rounded-2xl shadow-xl flex flex-col justify-between h-full ${
-        topTv ? 'p-2.5 sm:p-3' : 'p-3 sm:p-3.5'
+      className={`relative w-full h-full rounded-2xl overflow-hidden border-2 border-cyan-400/45 bg-slate-950 shadow-[0_18px_50px_rgba(2,6,23,0.72)] flex flex-col justify-between p-2.5 sm:p-3.5 select-none ${
+        compactDual
+          ? 'min-h-[380px] sm:min-h-[430px] lg:min-h-[455px] xl:min-h-[475px]'
+          : topTv
+          ? 'min-h-[400px] sm:min-h-[460px] lg:min-h-[500px]'
+          : compact
+          ? 'min-h-[340px]'
+          : 'min-h-[380px]'
       }`}
     >
-      {/* Top Card Bar: Pulsing LIVE indicator + Voice Badge + Compact Mini Scoreboard */}
-      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
-        <div className="flex items-center gap-2 min-w-0">
-          {isLive ? (
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/40 font-score text-[11px] font-black tracking-wider text-rose-300 shrink-0">
-              <span
-                className={`w-2 h-2 rounded-full bg-rose-500 shadow-[0_0_8px_#f43f5e] ${
-                  animationsEnabled ? 'animate-live-dot' : ''
-                }`}
-              />
-              <span>LIVE TV</span>
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-800/90 border border-slate-700 font-score text-[11px] font-bold uppercase tracking-wider text-slate-300 shrink-0">
-              {match.gameState === 'innings_break'
-                ? 'BREAK'
-                : match.gameState === 'delayed'
-                ? 'DELAYED'
-                : match.gameState === 'completed'
-                ? 'FINAL'
-                : 'MATCH TV'}
-            </span>
-          )}
-          <span className="text-xs sm:text-sm font-black text-white uppercase tracking-wider truncate">
-            Live Ground
-          </span>
-          {isVoiceSpeaking && (
-            <span className="px-1.5 py-0.5 rounded bg-pink-500/20 border border-pink-400/50 text-[10px] font-bold text-pink-200 animate-pulse shrink-0">
-              VOICE
-            </span>
-          )}
-        </div>
+      {/* Full-bleed Animated Night Stadium Backdrop */}
+      <StadiumBackdrop animationsEnabled={animationsEnabled} />
 
-        {/* Mini Scoreboard: Team, Score, Overs */}
-        <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-slate-950/90 border border-slate-800 font-score tabular-nums text-xs shrink-0">
-          <span className="font-extrabold text-slate-200">
-            {battingTeam.shortName || battingTeam.code}
-          </span>
-          <span className="font-black text-amber-300">
-            {battingTeam.score.runs}/{battingTeam.score.wickets}
-          </span>
-          <span className="text-slate-400 font-bold">
-            ({battingTeam.score.overs}.{battingTeam.score.balls})
-          </span>
-        </div>
-      </div>
-
-      {/* TV Bezel Viewport containing Animated Cricket Field */}
-      <div
-        className={`relative mt-2 flex-1 rounded-xl border-2 border-[#0b101b] ring-1 ring-white/10 bg-[#071c10] shadow-[inset_0_0_26px_rgba(0,0,0,0.85)] overflow-hidden flex items-center justify-center ${
-        compactDual
-            ? 'min-h-[240px] sm:min-h-[295px] lg:min-h-[335px] xl:min-h-[365px]'
-            : topTv
-            ? 'min-h-[270px] sm:min-h-[360px] lg:min-h-[450px] xl:min-h-[505px]'
-            : compact
-            ? 'min-h-[185px] sm:min-h-[215px] lg:min-h-[235px] max-h-[265px]'
-            : 'min-h-[200px] sm:min-h-[230px] lg:min-h-[250px] max-h-[280px]'
-        }`}
-      >
-        {/* Inside-Card Screen Flash Overlay for 4 / 6 / Wicket */}
-        {flashConfig?.bg && (
-          <div
-            key={`flash-${animKey}`}
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-20 card-flash-overlay"
-            style={{ backgroundColor: flashConfig.bg }}
-          />
-        )}
-
-        {/* Calm Last-Ball Score Pill in Corner between deliveries */}
-        {lastBallSummary && (
-          <div className="pointer-events-none absolute top-2 left-2 z-20 flex items-center gap-1.5">
-            <span
-              className={`px-2 py-0.5 rounded-md border text-[10px] font-score font-black tracking-wider shadow-md backdrop-blur-sm ${lastBallSummary.badgeClass}`}
-            >
-              {lastBallSummary.text}
-            </span>
-          </div>
-        )}
-
-        {/* Inside-Card Event Callout Banner (FOUR!, SIX!, WICKET! + Broken Stumps, 1/2/3 RUNS, etc.) */}
-        {flashConfig && (
-          <div
-            key={`callout-${animKey}`}
-            className="pointer-events-none absolute inset-x-0 top-2 z-30 flex justify-center px-3 card-callout-pop"
-          >
-            <div
-              className={`px-3.5 py-1.5 rounded-xl border backdrop-blur-md flex items-center gap-2.5 ${flashConfig.accent}`}
-            >
-              {isWicket ? (
-                /* Broken Stumps Graphic right on Wicket Callout */
-                <svg
-                  width="26"
-                  height="24"
-                  viewBox="0 0 28 26"
-                  aria-hidden="true"
-                  className="shrink-0 drop-shadow-[0_2px_4px_rgba(0,0,0,0.6)]"
-                >
-                  <rect x="4" y="5" width="3" height="17" rx="1" fill="#fef3c7" transform="rotate(-18 5.5 20)" />
-                  <rect x="12.5" y="4" width="3" height="17" rx="1" fill="#fef3c7" transform="rotate(8 14 20)" />
-                  <rect x="20" y="6" width="3" height="17" rx="1" fill="#fef3c7" transform="rotate(34 21.5 20)" />
-                  <rect x="7" y="1" width="5" height="2" rx="0.8" fill="#fbbf24" transform="rotate(-28 9.5 2)" />
-                  <rect x="17" y="2" width="5" height="2" rx="0.8" fill="#fbbf24" transform="rotate(30 19.5 3)" />
-                </svg>
-              ) : (
-                <span className="w-7 h-7 rounded-lg bg-black/30 border border-white/25 font-score text-sm font-black flex items-center justify-center shrink-0">
-                  {flashConfig.bigBadge}
+      {/* Top Row: Match Title + Venue (Left) & Live Win Probability (Right) */}
+      <div className="relative z-20 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-md border border-white/15 bg-gradient-to-r from-[#060e1f]/95 via-[#0c1c3d]/95 to-[#060e1f]/95 shadow-[0_6px_18px_rgba(0,0,0,0.65)] min-w-0 flex-1">
+          <div className="w-1 h-7 rounded-full bg-gradient-to-b from-yellow-400 via-emerald-400 to-blue-500 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span className="font-display text-sm sm:text-base xl:text-lg leading-none font-bold tracking-wider text-white uppercase truncate">
+                {matchTitleText}
+              </span>
+              {hasDls && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 font-mono text-[9px] font-bold uppercase shrink-0">
+                  DLS
                 </span>
               )}
-              <div className="text-left min-w-0">
-                <div className="font-score text-sm sm:text-base font-black tracking-wider leading-none">
-                  {flashConfig.label}
-                </div>
-                <div className="text-[10px] sm:text-[11px] font-bold opacity-90 leading-tight mt-0.5 truncate max-w-[190px]">
-                  {flashConfig.sub}
-                </div>
+              {isVoiceSpeaking && (
+                <span className="px-1.5 py-0.5 rounded bg-pink-500/25 border border-pink-400/60 text-pink-200 font-mono text-[9px] font-bold uppercase animate-pulse shrink-0">
+                  VOICE
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 text-[10px] sm:text-[11px] font-medium tracking-wider text-cyan-300/95 uppercase truncate">
+              {venueSubText}
+            </div>
+          </div>
+        </div>
+
+        {winProbabilityEnabled && (
+          <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-md border border-white/15 bg-gradient-to-r from-[#060e1f]/95 via-[#0c1c3d]/95 to-[#060e1f]/95 shadow-[0_6px_18px_rgba(0,0,0,0.65)] min-w-[200px] sm:min-w-[235px] shrink-0">
+            <span className="text-[9px] sm:text-[10px] font-mono font-bold tracking-wider text-yellow-300 uppercase leading-tight shrink-0">
+              WIN
+              <br />
+              PROB
+            </span>
+            <div className="flex-1 flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2 text-xs sm:text-sm font-display font-bold tracking-wide leading-none">
+                <span className="text-emerald-300 tabular-nums">
+                  {battingTeam.shortName || battingTeam.code} {winProb.battingPct}%
+                </span>
+                <span className="text-amber-300 tabular-nums">
+                  {bowlingTeam.shortName || bowlingTeam.code} {winProb.bowlingPct}%
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full overflow-hidden bg-slate-900 border border-white/15 flex">
+                <div
+                  className="h-full transition-all duration-500 ease-out"
+                  style={{
+                    width: `${winProb.battingPct}%`,
+                    background: `linear-gradient(90deg, ${battingColor}, #22c55e)`
+                  }}
+                />
+                <div
+                  className="h-full transition-all duration-500 ease-out"
+                  style={{
+                    width: `${winProb.bowlingPct}%`,
+                    background: `linear-gradient(90deg, #ef4444, ${resolvedBowlingColor})`
+                  }}
+                />
               </div>
             </div>
           </div>
         )}
-
-        <svg
-          viewBox="0 0 420 206"
-          className={`w-full h-full block select-none ${
-            compactDual ? 'max-h-[325px]' : topTv ? 'max-h-[500px]' : 'max-h-[255px]'
-          }`}
-          role="img"
-          aria-label={`Animated live cricket view: ${battingTeam.shortName || battingTeam.code} ${battingTeam.score.runs}/${battingTeam.score.wickets}`}
-        >
-          <defs>
-            <radialGradient id="cardTurfGrad" cx="50%" cy="50%" r="58%">
-              <stop offset="0%" stopColor="#1f7a3f" />
-              <stop offset="60%" stopColor="#145a2d" />
-              <stop offset="100%" stopColor="#093419" />
-            </radialGradient>
-            <linearGradient id="cardPitchGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#b58d5a" />
-              <stop offset="50%" stopColor="#caa26e" />
-              <stop offset="100%" stopColor="#b58d5a" />
-            </linearGradient>
-          </defs>
-
-          {/* Green Outfield ("Hara Maidan") */}
-          <rect x="0" y="0" width="420" height="206" fill="url(#cardTurfGrad)" />
-
-          {/* Subtle Stadium Floodlight Glow Overlay */}
-          <ellipse
-            cx="210"
-            cy="104"
-            rx="168"
-            ry="76"
-            fill="rgba(74, 222, 128, 0.14)"
-            className={shouldIdle ? 'card-idle-turf' : undefined}
-            opacity="0.2"
-          />
-
-          {/* Subtle Mowed Grass Stripes */}
-          <g opacity="0.1">
-            <rect x="0" y="18" width="420" height="18" fill="#4ade80" />
-            <rect x="0" y="54" width="420" height="18" fill="#4ade80" />
-            <rect x="0" y="90" width="420" height="18" fill="#4ade80" />
-            <rect x="0" y="126" width="420" height="18" fill="#4ade80" />
-            <rect x="0" y="162" width="420" height="18" fill="#4ade80" />
-          </g>
-
-          {/* Boundary Rope */}
-          <ellipse
-            cx="210"
-            cy="104"
-            rx="194"
-            ry="88"
-            fill="none"
-            stroke="rgba(255,255,255,0.58)"
-            strokeWidth="2"
-            strokeDasharray="7 5"
-          />
-
-          {/* 30-Yard Inner Circle */}
-          <ellipse
-            cx="210"
-            cy="104"
-            rx="126"
-            ry="58"
-            fill="none"
-            stroke="rgba(255,255,255,0.2)"
-            strokeWidth="1.2"
-            strokeDasharray="4 4"
-          />
-
-          {/* Center 22-Yard Pitch */}
-          <rect
-            x="126"
-            y="88"
-            width="168"
-            height="32"
-            rx="3"
-            fill="url(#cardPitchGrad)"
-            stroke="#8f6939"
-            strokeWidth="1"
-          />
-
-          {/* Crease Markings */}
-          <line x1="142" y1="88" x2="142" y2="120" stroke="#f8fafc" strokeWidth="1.3" opacity="0.88" />
-          <line x1="134" y1="88" x2="134" y2="120" stroke="#f8fafc" strokeWidth="0.9" opacity="0.55" />
-          <line x1="278" y1="88" x2="278" y2="120" stroke="#f8fafc" strokeWidth="1.3" opacity="0.88" />
-          <line x1="286" y1="88" x2="286" y2="120" stroke="#f8fafc" strokeWidth="0.9" opacity="0.55" />
-
-          {/* Bowler-End Stumps (Left) */}
-          <g>
-            <rect x="132.5" y="96" width="2" height="12" rx="0.5" fill="#fef3c7" />
-            <rect x="135" y="97" width="2" height="12" rx="0.5" fill="#fef3c7" />
-            <rect x="137.5" y="98" width="2" height="12" rx="0.5" fill="#fef3c7" />
-            <line x1="132.5" y1="96.5" x2="139.5" y2="98" stroke="#f59e0b" strokeWidth="1.2" />
-          </g>
-
-          {/* Animated Layer Keyed per Delivery */}
-          <g key={animKey}>
-            {/* Striker-End Stumps (Right — scatter on WICKET!) */}
-            <g>
-              <g className={isWicket ? 'card-stump-l' : ''}>
-                <rect x="284.5" y="96" width="2.2" height="12.5" rx="0.6" fill="#fef3c7" />
-              </g>
-              <g className={isWicket ? 'card-stump-m' : ''}>
-                <rect x="287" y="97" width="2.2" height="12.5" rx="0.6" fill="#fef3c7" />
-              </g>
-              <g className={isWicket ? 'card-stump-r' : ''}>
-                <rect x="289.5" y="98" width="2.2" height="12.5" rx="0.6" fill="#fef3c7" />
-              </g>
-              {!isWicket && (
-                <line x1="284.5" y1="96.5" x2="291.5" y2="98" stroke="#f59e0b" strokeWidth="1.3" />
-              )}
-            </g>
-
-            {/* Cartoon Fielder 1 (Top-Left Outfield) */}
-            <g className={fielderAClass}>
-              <g transform="translate(182, 42)">
-                <ellipse cx="0" cy="11" rx="6" ry="2.2" fill="rgba(0,0,0,0.3)" />
-                <line x1="-2" y1="5" x2="-2.5" y2="11" stroke="#e2e8f0" strokeWidth="2" strokeLinecap="round" />
-                <line x1="2" y1="5" x2="2.5" y2="11" stroke="#e2e8f0" strokeWidth="2" strokeLinecap="round" />
-                <rect x="-4" y="-3" width="8" height="9" rx="3" fill={resolvedBowlingColor} stroke="#0f172a" strokeWidth="0.7" />
-                <circle cx="0" cy="-6.5" r="3.2" fill="#eab38c" stroke="#0f172a" strokeWidth="0.6" />
-                <path d="M-3.5 -7.5 Q0 -11 3.5 -7.5 Z" fill={resolvedBowlingColor} />
-              </g>
-            </g>
-
-            {/* Cartoon Fielder 2 (Top-Right Cover/Point) */}
-            <g className={fielderBClass}>
-              <g transform="translate(332, 54)">
-                <ellipse cx="0" cy="11" rx="6" ry="2.2" fill="rgba(0,0,0,0.3)" />
-                <line x1="-2" y1="5" x2="-2.5" y2="11" stroke="#e2e8f0" strokeWidth="2" strokeLinecap="round" />
-                <line x1="2" y1="5" x2="2.5" y2="11" stroke="#e2e8f0" strokeWidth="2" strokeLinecap="round" />
-                <rect x="-4" y="-3" width="8" height="9" rx="3" fill={resolvedBowlingColor} stroke="#0f172a" strokeWidth="0.7" />
-                <circle cx="0" cy="-6.5" r="3.2" fill="#eab38c" stroke="#0f172a" strokeWidth="0.6" />
-                <path d="M-3.5 -7.5 Q0 -11 3.5 -7.5 Z" fill={resolvedBowlingColor} />
-              </g>
-            </g>
-
-            {/* Cartoon Fielder 3 (Bottom-Mid Long-On/Midwicket) */}
-            <g className={fielderCClass}>
-              <g transform="translate(248, 166)">
-                <ellipse cx="0" cy="11" rx="6" ry="2.2" fill="rgba(0,0,0,0.3)" />
-                <line x1="-2" y1="5" x2="-2.5" y2="11" stroke="#e2e8f0" strokeWidth="2" strokeLinecap="round" />
-                <line x1="2" y1="5" x2="2.5" y2="11" stroke="#e2e8f0" strokeWidth="2" strokeLinecap="round" />
-                <rect x="-4" y="-3" width="8" height="9" rx="3" fill={resolvedBowlingColor} stroke="#0f172a" strokeWidth="0.7" />
-                <circle cx="0" cy="-6.5" r="3.2" fill="#eab38c" stroke="#0f172a" strokeWidth="0.6" />
-                <path d="M-3.5 -7.5 Q0 -11 3.5 -7.5 Z" fill={resolvedBowlingColor} />
-              </g>
-            </g>
-
-            {/* Cartoon Umpire (Behind Bowler Stumps) */}
-            <g transform="translate(110, 86)">
-              <ellipse cx="0" cy="12" rx="6" ry="2.2" fill="rgba(0,0,0,0.3)" />
-              <line x1="-2" y1="6" x2="-2.5" y2="12" stroke="#0f172a" strokeWidth="2.2" strokeLinecap="round" />
-              <line x1="2" y1="6" x2="2.5" y2="12" stroke="#0f172a" strokeWidth="2.2" strokeLinecap="round" />
-              {/* Left Arm (Raises on Wide or No Ball) */}
-              <g className={isWide ? 'card-umpire-wide-l' : isNoBall ? 'card-umpire-noball' : ''}>
-                <line x1="-4" y1="-1" x2="-8.5" y2="3" stroke="#1e293b" strokeWidth="2.2" strokeLinecap="round" />
-              </g>
-              {/* Right Arm (Raises on Wide) */}
-              <g className={isWide ? 'card-umpire-wide-r' : ''}>
-                <line x1="4" y1="-1" x2="8.5" y2="3" stroke="#1e293b" strokeWidth="2.2" strokeLinecap="round" />
-              </g>
-              <rect x="-4.5" y="-3" width="9" height="10" rx="3" fill="#1e293b" stroke="#94a3b8" strokeWidth="0.7" />
-              <circle cx="0" cy="-6.5" r="3.2" fill="#eab38c" />
-              {/* Classic Umpire Sun Hat */}
-              <ellipse cx="0" cy="-9" rx="5.5" ry="1.8" fill="#f8fafc" />
-              <rect x="-2.8" y="-11.5" width="5.6" height="2.8" rx="1" fill="#f8fafc" />
-            </g>
-
-            {/* Non-Striker Batsman (Batting Jersey + Helmet) */}
-            <g className={nonStrikerRunnerClass}>
-              <g transform="translate(148, 86)">
-                <ellipse cx="0" cy="12" rx="6" ry="2.2" fill="rgba(0,0,0,0.32)" />
-                <line x1="-2" y1="6" x2="-2.5" y2="12" stroke="#f8fafc" strokeWidth="2.2" strokeLinecap="round" />
-                <line x1="2" y1="6" x2="2.5" y2="12" stroke="#f8fafc" strokeWidth="2.2" strokeLinecap="round" />
-                <rect x="-4.5" y="-3" width="9" height="9.5" rx="3" fill={battingColor} stroke="#0f172a" strokeWidth="0.7" />
-                {/* Bat */}
-                <line x1="4" y1="1" x2="8" y2="10" stroke="#e2a856" strokeWidth="2.4" strokeLinecap="round" />
-                {/* Helmet */}
-                <circle cx="0" cy="-6.5" r="3.5" fill={battingColor} stroke="#e2e8f0" strokeWidth="0.7" />
-                <rect x="0.8" y="-7.5" width="3" height="2" rx="0.6" fill="#0f172a" />
-              </g>
-            </g>
-
-            {/* Cartoon Bowler (Bowling Jersey + Arm Action + Name Tag) */}
-            <g className={bowlerGroupClass}>
-              <g transform="translate(128, 108)">
-                <ellipse cx="0" cy="13" rx="6.5" ry="2.3" fill="rgba(0,0,0,0.35)" />
-                <line x1="-2.2" y1="6.5" x2="-3" y2="13" stroke="#f8fafc" strokeWidth="2.4" strokeLinecap="round" />
-                <line x1="2.2" y1="6.5" x2="3" y2="13" stroke="#f8fafc" strokeWidth="2.4" strokeLinecap="round" />
-                <rect x="-5" y="-3.5" width="10" height="10.5" rx="3" fill={resolvedBowlingColor} stroke="#0f172a" strokeWidth="0.8" />
-                {/* Bowling Arm */}
-                <g className={bowlerArmClass}>
-                  <line x1="3.5" y1="-2" x2="7.5" y2="-9" stroke="#eab38c" strokeWidth="2.3" strokeLinecap="round" />
-                </g>
-                <circle cx="0" cy="-7" r="3.5" fill="#eab38c" stroke="#0f172a" strokeWidth="0.6" />
-                <path d="M-3.8 -8 Q0 -11.5 3.8 -8 Z" fill={resolvedBowlingColor} />
-
-                {/* Small Bowler Name Label */}
-                {bowlerTag && (
-                  <g transform="translate(0, 22)">
-                    <rect x="-32" y="-7" width="64" height="12" rx="4" fill="rgba(2,6,23,0.82)" stroke="rgba(255,255,255,0.18)" strokeWidth="0.7" />
-                    <text
-                      x="0"
-                      y="1.5"
-                      textAnchor="middle"
-                      fill="#e2e8f0"
-                      fontSize="7.8"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      {bowlerTag}
-                    </text>
-                  </g>
-                )}
-              </g>
-            </g>
-
-            {/* Cartoon Striker Batsman (Batting Jersey + Helmet + Bat + Name Tag) */}
-            <g className={strikerRunnerClass}>
-              <g transform="translate(274, 106)">
-                <ellipse cx="0" cy="13" rx="6.5" ry="2.3" fill="rgba(0,0,0,0.35)" />
-                <line x1="-2.2" y1="6.5" x2="-3" y2="13" stroke="#f8fafc" strokeWidth="2.4" strokeLinecap="round" />
-                <line x1="2.2" y1="6.5" x2="3" y2="13" stroke="#f8fafc" strokeWidth="2.4" strokeLinecap="round" />
-                <rect x="-5" y="-3.5" width="10" height="10.5" rx="3" fill={battingColor} stroke="#0f172a" strokeWidth="0.8" />
-                {/* Animated Bat */}
-                <g className={batActionClass}>
-                  <line x1="-4" y1="1" x2="-10" y2="11" stroke="#e2a856" strokeWidth="2.9" strokeLinecap="round" />
-                </g>
-                {/* Helmeted Head (bows down on Wicket walk-off) */}
-                <g className={batterHeadClass}>
-                  <circle cx="0" cy="-7" r="3.7" fill={battingColor} stroke="#f8fafc" strokeWidth="0.8" />
-                  <rect x="-3.8" y="-8" width="3" height="2" rx="0.6" fill="#0f172a" />
-                </g>
-
-                {/* Small Striker Name Label */}
-                {strikerTag && (
-                  <g transform="translate(0, 23)">
-                    <rect x="-34" y="-7" width="68" height="12" rx="4" fill="rgba(2,6,23,0.85)" stroke="rgba(251,191,36,0.45)" strokeWidth="0.7" />
-                    <text
-                      x="0"
-                      y="1.5"
-                      textAnchor="middle"
-                      fill="#fde68a"
-                      fontSize="7.8"
-                      fontWeight="800"
-                      fontFamily="monospace"
-                    >
-                      {strikerTag}
-                    </text>
-                  </g>
-                )}
-              </g>
-            </g>
-
-            {/* Animated Cricket Ball (strictly visible during live delivery delta) */}
-            {ballAnimClass && (
-              <g className={ballAnimClass}>
-                <circle
-                  cx="0"
-                  cy="0"
-                  r="4.2"
-                  fill="#f8fafc"
-                  stroke="#dc2626"
-                  strokeWidth="1.2"
-                />
-                <path d="M-2 -1.5 Q0 0 -2 1.5" fill="none" stroke="#dc2626" strokeWidth="0.9" />
-              </g>
-            )}
-          </g>
-        </svg>
       </div>
 
-      {/* Bottom Compact Legend Row (Matches PitchMap footer balance) */}
-      <div className="pt-2.5 mt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs text-slate-300 font-score">
-        <div className="flex items-center gap-2 min-w-0 truncate">
-          <span
-            className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/30"
-            style={{ backgroundColor: battingColor }}
-          />
-          <span className="truncate font-bold text-slate-200">{strikerTag || 'Striker'}*</span>
+      {/* Center Stadium Air + Ball Event Callout */}
+      <div className="relative z-20 flex-1 flex items-center justify-center min-h-[34px] pointer-events-none">
+        {eventBanner && (
+          <div
+            key={`banner-${animKey}`}
+            className="card-callout-pop"
+          >
+            <div
+              className={`px-5 py-1.5 rounded-md border-2 font-display text-xl sm:text-2xl xl:text-3xl leading-none font-extrabold tracking-widest uppercase shadow-[0_10px_28px_rgba(0,0,0,0.85)] ${eventBanner.classes}`}
+            >
+              {eventBanner.text}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Broadcast Stack: Player Cutout Cards + 3-Column Lower-Third Bar + Recent Overs */}
+      <div className="relative z-20 flex flex-col">
+        {/* Player Cutout Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end px-0.5">
+          {/* Striker Card */}
+          <div className="relative flex items-end gap-2 pr-2.5 pl-1 pt-1 rounded-t-xl overflow-hidden border border-white/15 bg-gradient-to-r from-[#071529]/95 via-[#091d38]/95 to-[#060c18]/95 shadow-[0_10px_24px_rgba(0,0,0,0.65)]">
+            <div
+              className="absolute top-0 inset-x-0 h-[2.5px]"
+              style={{ background: 'linear-gradient(90deg, #facc15, #22c55e, #38bdf8)' }}
+            />
+            <BroadcastPlayerCutout
+              playerId={striker.playerId}
+              name={striker.name || 'Striker'}
+              teamCode={battingTeam.code || battingTeam.shortName}
+              imageUrl={striker.imageUrl}
+              accentHex={battingColor}
+            />
+            <div className="flex flex-col justify-center pb-2 min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-1">
+                <div className="flex items-center gap-1 min-w-0">
+                  <span className="inline-block w-1.5 h-1.5 rotate-45 bg-yellow-400 shadow-[0_0_6px_#facc15] shrink-0" />
+                  <span className="font-display text-sm sm:text-base xl:text-lg leading-none font-bold tracking-wide text-white truncate uppercase">
+                    {striker.name || 'Striker'}*
+                  </span>
+                </div>
+                <span className="text-[9px] font-mono font-bold text-yellow-300/95 uppercase shrink-0">
+                  STR
+                </span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span
+                  key={`str-${striker.runs}`}
+                  className="font-display text-2xl sm:text-[28px] leading-none font-extrabold text-white tabular-nums animate-score-flip"
+                >
+                  {striker.runs}
+                </span>
+                <span className="font-mono text-xs font-semibold text-cyan-300 tabular-nums">
+                  ({striker.balls})
+                </span>
+              </div>
+              <div className="mt-1 pt-1 border-t border-white/10 flex items-center gap-2.5 text-[10px] font-mono tabular-nums text-slate-200 whitespace-nowrap">
+                <span>
+                  SR <strong className="text-yellow-300">{strikerSr.toFixed(1)}</strong>
+                </span>
+                <span>
+                  4s <strong className="text-emerald-300">{striker.fours}</strong>
+                </span>
+                <span>
+                  6s <strong className="text-amber-300">{striker.sixes}</strong>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Non-Striker Card */}
+          <div className="relative flex items-end gap-2 pr-2.5 pl-1 pt-1 rounded-t-xl overflow-hidden border border-white/15 bg-gradient-to-r from-[#071529]/95 via-[#091d38]/95 to-[#060c18]/95 shadow-[0_10px_24px_rgba(0,0,0,0.65)]">
+            <div
+              className="absolute top-0 inset-x-0 h-[2.5px]"
+              style={{ background: `linear-gradient(90deg, ${battingColor}, #1e40af)` }}
+            />
+            <BroadcastPlayerCutout
+              playerId={nonStriker.playerId}
+              name={nonStriker.name || 'Non-Striker'}
+              teamCode={battingTeam.code || battingTeam.shortName}
+              imageUrl={nonStriker.imageUrl}
+              accentHex={battingColor}
+            />
+            <div className="flex flex-col justify-center pb-2 min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-1">
+                <span className="font-display text-sm sm:text-base xl:text-lg leading-none font-bold tracking-wide text-white truncate uppercase">
+                  {nonStriker.name || 'Non-Striker'}
+                </span>
+                <span className="text-[9px] font-mono font-semibold text-slate-300 uppercase shrink-0">
+                  BAT
+                </span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span
+                  key={`nstr-${nonStriker.runs}`}
+                  className="font-display text-2xl sm:text-[28px] leading-none font-extrabold text-white tabular-nums animate-score-flip"
+                >
+                  {nonStriker.runs}
+                </span>
+                <span className="font-mono text-xs font-semibold text-cyan-300 tabular-nums">
+                  ({nonStriker.balls})
+                </span>
+              </div>
+              <div className="mt-1 pt-1 border-t border-white/10 flex items-center gap-2.5 text-[10px] font-mono tabular-nums text-slate-200 whitespace-nowrap">
+                <span>
+                  SR <strong className="text-yellow-300">{nonStrikerSr.toFixed(1)}</strong>
+                </span>
+                <span>
+                  4s <strong className="text-emerald-300">{nonStriker.fours}</strong>
+                </span>
+                <span>
+                  6s <strong className="text-amber-300">{nonStriker.sixes}</strong>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Current Bowler Card */}
+          <div className="relative flex items-end gap-2 pl-2.5 pr-1 pt-1 rounded-t-xl overflow-hidden border border-white/15 bg-gradient-to-l from-[#120b24]/95 via-[#0f1736]/95 to-[#060c18]/95 shadow-[0_10px_24px_rgba(0,0,0,0.65)]">
+            <div
+              className="absolute top-0 inset-x-0 h-[2.5px]"
+              style={{ background: `linear-gradient(90deg, #ef4444, #eab308, ${resolvedBowlingColor})` }}
+            />
+            <div className="flex flex-col justify-center pb-2 min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[9px] font-mono font-bold text-rose-300 uppercase shrink-0">
+                  BOWL
+                </span>
+                <span className="font-display text-sm sm:text-base xl:text-lg leading-none font-bold tracking-wide text-white truncate uppercase text-right">
+                  {currentBowler.name || 'Bowler'}
+                </span>
+              </div>
+              <div className="mt-1 flex items-baseline justify-end gap-2">
+                <span className="font-mono text-xs font-semibold text-amber-300 tabular-nums">
+                  {currentBowler.overs} OV
+                </span>
+                <span
+                  key={`bwl-${currentBowler.wickets}-${currentBowler.runs}`}
+                  className="font-display text-2xl sm:text-[28px] leading-none font-extrabold text-white tabular-nums animate-score-flip"
+                >
+                  {currentBowler.wickets}-{currentBowler.runs}
+                </span>
+              </div>
+              <div className="mt-1 pt-1 border-t border-white/10 flex items-center justify-end gap-2.5 text-[10px] font-mono tabular-nums text-slate-200 whitespace-nowrap">
+                <span>
+                  ECON <strong className="text-yellow-300">{bowlerEcon.toFixed(2)}</strong>
+                </span>
+                <span>
+                  MDN <strong className="text-cyan-300">{currentBowler.maidens}</strong>
+                </span>
+              </div>
+            </div>
+            <BroadcastPlayerCutout
+              playerId={currentBowler.playerId}
+              name={currentBowler.name || 'Bowler'}
+              teamCode={bowlingTeam.code || bowlingTeam.shortName}
+              imageUrl={currentBowler.imageUrl}
+              accentHex={resolvedBowlingColor}
+            />
+          </div>
         </div>
-        <span className="text-slate-500 font-bold shrink-0">VS</span>
-        <div className="flex items-center gap-2 min-w-0 truncate justify-end">
-          <span className="truncate font-bold text-slate-200">{bowlerTag || 'Bowler'}</span>
-          <span
-            className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/30"
-            style={{ backgroundColor: resolvedBowlingColor }}
+
+        {/* Main Lower-Third 3-Column Broadcast Bar */}
+        <div className="relative z-20 rounded-md overflow-hidden border border-white/25 shadow-[0_14px_38px_rgba(0,0,0,0.88)] bg-slate-950">
+          {/* Top 4px Spectrum Strip */}
+          <div
+            className="h-[3.5px] w-full"
+            style={{
+              background:
+                'linear-gradient(90deg, #22c55e 0%, #facc15 28%, #2563eb 50%, #ef4444 74%, #facc15 100%)'
+            }}
           />
+
+          <div className="grid grid-cols-1 sm:grid-cols-[1.18fr_1fr_1.18fr] items-stretch">
+            {/* Left Team Block (Batting Team) */}
+            <div
+              className="relative flex items-center justify-between px-3 sm:px-3.5 py-2 overflow-hidden gap-2"
+              style={{
+                background: `linear-gradient(125deg, ${battingColor} 0%, ${
+                  battingTeam.secondaryColor || '#06201a'
+                } 62%, #05080f 100%)`
+              }}
+            >
+              <div className="absolute inset-0 broadcast-sheen pointer-events-none" />
+              <div className="relative z-10 flex items-center gap-2.5 min-w-0">
+                <TeamFlag
+                  teamName={battingTeam.name}
+                  teamCode={battingTeam.code || battingTeam.shortName}
+                  logoUrl={battingTeam.logoUrl}
+                  size="md"
+                  shape="rect"
+                  className="rounded-sm shadow-md border border-white/25 shrink-0"
+                />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-display text-lg sm:text-xl xl:text-2xl leading-none font-extrabold tracking-wide text-white uppercase truncate">
+                      {battingTeam.shortName || battingTeam.code || battingTeam.name}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded-sm bg-yellow-400 text-slate-950 font-mono text-[9px] font-bold tracking-wider uppercase shrink-0">
+                      BAT
+                    </span>
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] font-semibold tracking-wider text-yellow-300 uppercase tabular-nums">
+                    OV {battingTeam.score.overs}.{battingTeam.score.balls}
+                  </div>
+                </div>
+              </div>
+              <div className="relative z-10 flex items-baseline pl-1 shrink-0">
+                <span
+                  key={`bat-${battingTeam.score.runs}-${battingTeam.score.wickets}`}
+                  className="font-display text-3xl sm:text-[38px] xl:text-[44px] leading-none font-extrabold text-white tabular-nums drop-shadow-[0_3px_10px_rgba(0,0,0,0.85)] animate-score-flip"
+                >
+                  {battingTeam.score.runs}/{battingTeam.score.wickets}
+                </span>
+              </div>
+            </div>
+
+            {/* Center Status, Target & Run Rates Block */}
+            <div className="relative flex flex-col items-center justify-center px-3 py-2 border-y sm:border-y-0 sm:border-x border-white/20 bg-gradient-to-b from-[#0c1b3a] via-[#070f24] to-[#04070e]">
+              <div className="flex items-center gap-2">
+                <div
+                  className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-sm border font-display text-xs sm:text-sm leading-none font-extrabold tracking-widest uppercase shadow-md ${statusTheme.classes}`}
+                >
+                  {match.gameState === 'live' && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                  )}
+                  <span>{statusTheme.label}</span>
+                </div>
+                {match.target !== undefined && match.target > 0 && (
+                  <div className="px-2 py-0.5 rounded-sm bg-slate-900/90 border border-yellow-400/40 font-display text-xs sm:text-sm leading-none font-bold tracking-wider text-yellow-300 uppercase tabular-nums">
+                    TGT {match.target}
+                  </div>
+                )}
+              </div>
+
+              {match.statusText && (
+                <div className="mt-1 font-display text-sm sm:text-base leading-none font-bold tracking-wide text-white uppercase text-center truncate max-w-full">
+                  {match.statusText}
+                </div>
+              )}
+
+              <div className="mt-1 flex items-center gap-2.5 text-[11px] font-mono font-bold tracking-wider tabular-nums">
+                <span className="text-cyan-300">
+                  CRR <strong className="text-white text-xs sm:text-sm">{crrValue.toFixed(2)}</strong>
+                </span>
+                {match.requiredRunRate !== undefined && match.requiredRunRate > 0 && (
+                  <>
+                    <span className="text-slate-600">|</span>
+                    <span className="text-amber-300">
+                      RRR{' '}
+                      <strong className="text-yellow-300 text-xs sm:text-sm">
+                        {match.requiredRunRate.toFixed(2)}
+                      </strong>
+                    </span>
+                  </>
+                )}
+                {match.requiredRuns !== undefined &&
+                  match.requiredRuns > 0 &&
+                  match.remainingBalls !== undefined &&
+                  match.remainingBalls > 0 && (
+                    <>
+                      <span className="text-slate-600">|</span>
+                      <span className="text-rose-300">
+                        REQ{' '}
+                        <strong className="text-white text-xs sm:text-sm">
+                          {match.requiredRuns}({match.remainingBalls}b)
+                        </strong>
+                      </span>
+                    </>
+                  )}
+              </div>
+            </div>
+
+            {/* Right Team Block (Bowling / Opponent Team) */}
+            <div
+              className="relative flex items-center justify-between px-3 sm:px-3.5 py-2 overflow-hidden gap-2"
+              style={{
+                background: `linear-gradient(235deg, ${resolvedBowlingColor} 0%, ${
+                  bowlingTeam.secondaryColor || '#1e1b4b'
+                } 62%, #05080f 100%)`
+              }}
+            >
+              <div className="absolute inset-0 broadcast-sheen pointer-events-none" />
+              <div className="relative z-10 flex items-baseline pr-1 shrink-0">
+                {bowlingTeamHasBatted ? (
+                  <span
+                    key={`bowl-${bowlingTeam.score.runs}-${bowlingTeam.score.wickets}`}
+                    className="font-display text-3xl sm:text-[38px] xl:text-[44px] leading-none font-extrabold text-white tabular-nums drop-shadow-[0_3px_10px_rgba(0,0,0,0.85)] animate-score-flip"
+                  >
+                    {bowlingTeam.score.runs}/{bowlingTeam.score.wickets}
+                  </span>
+                ) : (
+                  <span className="font-display text-xl sm:text-2xl leading-none font-extrabold text-white/85 tracking-wider uppercase drop-shadow-[0_2px_8px_rgba(0,0,0,0.8)]">
+                    BOWL
+                  </span>
+                )}
+              </div>
+              <div className="relative z-10 flex items-center gap-2.5 min-w-0 justify-end">
+                <div className="min-w-0 text-right">
+                  <div className="font-display text-lg sm:text-xl xl:text-2xl leading-none font-extrabold tracking-wide text-white uppercase truncate">
+                    {bowlingTeam.shortName || bowlingTeam.code || bowlingTeam.name}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] font-semibold tracking-wider text-yellow-300 uppercase tabular-nums">
+                    {bowlingTeamHasBatted
+                      ? `OV ${bowlingTeam.score.overs}.${bowlingTeam.score.balls}`
+                      : 'YET TO BAT'}
+                  </div>
+                </div>
+                <TeamFlag
+                  teamName={bowlingTeam.name}
+                  teamCode={bowlingTeam.code || bowlingTeam.shortName}
+                  logoUrl={bowlingTeam.logoUrl}
+                  size="md"
+                  shape="rect"
+                  className="rounded-sm shadow-md border border-white/25 shrink-0"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Strip: Recent Overs & Target / Partnership Summary */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-gradient-to-r from-[#050811] via-[#0b1426] to-[#050811] border-t border-white/15">
+            <div className="flex items-center gap-3 overflow-hidden min-w-0">
+              <span className="font-mono text-[10px] font-bold tracking-widest text-yellow-400 uppercase shrink-0">
+                RECENT OVERS
+              </span>
+              {groupedRecentOvers.length > 0 ? (
+                <div className="flex items-center gap-3 overflow-x-auto no-scrollbar">
+                  {groupedRecentOvers.map((ov) => (
+                    <div key={ov.overNumber} className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-mono text-[10px] font-bold text-slate-300 uppercase tabular-nums">
+                        OV {ov.overNumber}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {ov.balls.map((ball, bIdx) => {
+                          const { label, kind } = classifyBroadcastBall(ball);
+                          return (
+                            <span
+                              key={ball.id || `${ov.overNumber}-${bIdx}`}
+                              className={`min-w-[20px] h-[20px] px-1 rounded-full border flex items-center justify-center font-mono text-[10px] font-bold tabular-nums ${getBroadcastBallBadgeClasses(
+                                kind
+                              )}`}
+                            >
+                              {label}
+                            </span>
+                          );
+                        })}
+                      </div>
+                      <span className="font-mono text-[10px] font-bold text-cyan-300 tabular-nums">
+                        ({ov.totalRuns})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <span className="font-mono text-[10px] text-slate-400 uppercase tracking-wider">
+                  WAITING FOR DELIVERY...
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 font-mono text-[10px] text-slate-300 shrink-0 tabular-nums">
+              {match.target !== undefined && match.target > 0 ? (
+                <>
+                  <span>
+                    TGT <strong className="text-yellow-300">{match.target}</strong>
+                  </span>
+                  <span className="text-slate-600">·</span>
+                  <span>
+                    BALLS{' '}
+                    <strong className="text-white">
+                      {match.remainingBalls !== undefined ? match.remainingBalls : '—'}
+                    </strong>
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    PARTNER{' '}
+                    <strong className="text-yellow-300">
+                      {match.currentPartnership?.runs ?? 0}({match.currentPartnership?.balls ?? 0})
+                    </strong>
+                  </span>
+                  <span className="text-slate-600">·</span>
+                  <span>
+                    PROJ{' '}
+                    <strong className="text-white">
+                      {match.matchType === 'ODI'
+                        ? Math.round(crrValue * 50)
+                        : match.matchType === 'T10'
+                        ? Math.round(crrValue * 10)
+                        : Math.round(crrValue * 20)}
+                    </strong>
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     </div>

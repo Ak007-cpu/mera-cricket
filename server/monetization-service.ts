@@ -157,6 +157,10 @@ const DEFAULT_CONFIG: MonetizationConfig = {
         wicketUrl: '',
         crowdUrl: ''
       }
+    },
+    liveScoreIframe: {
+      enabled: false,
+      url: ''
     }
   },
   updatedAt: 0
@@ -672,6 +676,16 @@ class MonetizationService {
                 ? this.sanitizeUrl(input.broadcastSettings.soundSettings.customSounds.crowdUrl).slice(0, 2000)
                 : ''
           }
+        },
+        liveScoreIframe: {
+          enabled:
+            typeof input.broadcastSettings?.liveScoreIframe?.enabled === 'boolean'
+              ? input.broadcastSettings.liveScoreIframe.enabled
+              : false,
+          url:
+            typeof input.broadcastSettings?.liveScoreIframe?.url === 'string'
+              ? this.sanitizeUrl(input.broadcastSettings.liveScoreIframe.url).slice(0, 2000)
+              : ''
         }
       },
       updatedAt:
@@ -809,6 +823,10 @@ class MonetizationService {
             ...(currentBroadcast.soundSettings?.customSounds || {}),
             ...(patch.broadcastSettings?.soundSettings?.customSounds || {})
           }
+        },
+        liveScoreIframe: {
+          ...(currentBroadcast.liveScoreIframe || DEFAULT_CONFIG.broadcastSettings!.liveScoreIframe!),
+          ...(patch.broadcastSettings?.liveScoreIframe || {})
         }
       },
       updatedAt: Date.now()

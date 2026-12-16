@@ -18,6 +18,7 @@ import { AppDownloadButton } from './AppDownloadButton';
 import { SixProCricketBanner } from './SixProCricketBanner';
 import { HoldScreenView } from '../Common/HoldScreenView';
 import { TvScreenView } from '../Common/TvScreenView';
+import { extractIframeSrcIfHtml } from '../Common/HoldYouTubePlayer';
 import { AiNewsStudioTV } from './AiNewsStudioTV';
 import { LiveScoreAdvertisementBoard } from './LiveScoreAdvertisementBoard';
 import { AudioSoundWave } from './AudioSoundWave';
@@ -1336,19 +1337,73 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
                     onVideoPlaybackError={checkBroadcastVideoStatus}
                   />
                 </div>
-              ) : (
-                <LiveAnimatedMatchCard
-                  match={displayMatch}
-                  activeBallEvent={activeBallEvent}
-                  animationsEnabled={replayOrLiveAnimationsEnabled}
-                  battingColor={teamTheme.accentHex}
-                  bowlingColor={bowlingTheme.accentHex}
-                  compact={canFitSingleScreen}
-                  compactDual={true}
-                  topTv={true}
-                  isVoiceSpeaking={isVoiceSpeaking}
-                />
-              )}
+              ) : (() => {
+                const iframeCfg = effectiveMonetization?.broadcastSettings?.liveScoreIframe ?? {
+                  enabled: false,
+                  url: ''
+                };
+                const extractedIframeUrl = iframeCfg?.url
+                  ? extractIframeSrcIfHtml(iframeCfg.url).trim()
+                  : '';
+                const isLegacyReplacedUrl =
+                  /broadcast-cricket-scoreboard-obs-studio-controlle\.ai\.studio|ais-pre-fyurhoyekngsdc47w22emx/i.test(
+                    extractedIframeUrl
+                  );
+                const safeLiveScoreIframeUrl =
+                  iframeCfg?.enabled &&
+                  extractedIframeUrl &&
+                  !isLegacyReplacedUrl &&
+                  (/^(https?:\/\/|\/)/i.test(extractedIframeUrl) &&
+                    !/^(javascript|vbscript|data):/i.test(extractedIframeUrl))
+                    ? extractedIframeUrl
+                    : '';
+
+                if (safeLiveScoreIframeUrl) {
+                  return (
+                    <div className="relative w-full h-full min-h-[450px] rounded-2xl overflow-hidden border-2 border-cyan-400/50 dark:border-cyan-400/45 bg-[#040b1d] text-white shadow-[0_18px_50px_rgba(2,6,23,0.72)] flex flex-col">
+                      <div className="relative z-20 flex items-center justify-between gap-2 px-3 py-1.5 bg-gradient-to-r from-[#071535] via-[#0c1e4a] to-[#081738] border-b border-cyan-400/30 shrink-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-rose-600 text-white font-score text-[10px] font-black uppercase tracking-wider shrink-0">
+                            <span className="w-1.5 h-1.5 rounded-full bg-white animate-live-dot" />
+                            LIVE
+                          </span>
+                          <span className="font-score text-[11px] font-black uppercase tracking-[0.08em] text-cyan-200 truncate">
+                            LIVE SCOREBOARD
+                          </span>
+                        </div>
+                      </div>
+                      <iframe
+                        src={safeLiveScoreIframeUrl}
+                        title="Live Cricket Score Screen"
+                        className="w-full flex-1 min-h-[415px] border-0 bg-[#030712]"
+                        allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                        allowFullScreen
+                        referrerPolicy="no-referrer"
+                      />
+                    </div>
+                  );
+                }
+
+                return (
+                  <LiveAnimatedMatchCard
+                    match={displayMatch}
+                    activeBallEvent={activeBallEvent}
+                    animationsEnabled={replayOrLiveAnimationsEnabled}
+                    battingColor={teamTheme.accentHex}
+                    bowlingColor={bowlingTheme.accentHex}
+                    compact={canFitSingleScreen}
+                    compactDual={true}
+                    topTv={true}
+                    isVoiceSpeaking={isVoiceSpeaking}
+                    winProbabilityEnabled={
+                      effectiveMonetization?.broadcastSettings?.winProbabilityEnabled ?? true
+                    }
+                    winProbabilityOverride={
+                      effectiveMonetization?.broadcastSettings?.winProbabilityOverride
+                    }
+                  />
+                );
+              })()}
             </div>
 
             <div className="lg:col-span-5 flex flex-col">
@@ -1362,6 +1417,12 @@ export const BroadcastView: React.FC<BroadcastViewProps> = ({
                   bowlingAccentHex={bowlingTheme.accentHex}
                   onSwitchToAdStudio={() => setRightScreenMode('ad_studio')}
                   adStudioLabel={aiNewsConfig?.sponsorAdEnabled ? 'SPONSOR AD' : 'AI NEWS'}
+                  winProbabilityEnabled={
+                    effectiveMonetization?.broadcastSettings?.winProbabilityEnabled ?? true
+                  }
+                  winProbabilityOverride={
+                    effectiveMonetization?.broadcastSettings?.winProbabilityOverride
+                  }
                 />
               ) : (
                 <div className="relative flex-1 flex flex-col">

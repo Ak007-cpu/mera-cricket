@@ -764,6 +764,14 @@ export function subscribeSiteMonetization(
             text: clampString(d.announcementText, 240),
             linkUrl: clampString(d.announcementLinkUrl, 2000)
           },
+          liveScoreIframe: {
+            enabled:
+              d.liveScoreIframeEnabled !== undefined ? Boolean(d.liveScoreIframeEnabled) : false,
+            url:
+              d.liveScoreIframeUrl !== undefined
+                ? clampString(d.liveScoreIframeUrl, 2000)
+                : ''
+          },
           mobileApp: {
             adsEnabled: d.mobileAdsEnabled !== undefined ? Boolean(d.mobileAdsEnabled) : true,
             sponsorEnabled: d.mobileSponsorEnabled !== undefined ? Boolean(d.mobileSponsorEnabled) : true,
@@ -1231,6 +1239,8 @@ export async function saveSiteConfigToFirestore(cfg: MonetizationConfig): Promis
     announcementEnabled: Boolean(cfg.broadcastSettings?.announcement?.enabled),
     announcementText: clampString(cfg.broadcastSettings?.announcement?.text || '', 240),
     announcementLinkUrl: clampString(cfg.broadcastSettings?.announcement?.linkUrl || '', 2000),
+    liveScoreIframeEnabled: Boolean(cfg.broadcastSettings?.liveScoreIframe?.enabled),
+    liveScoreIframeUrl: clampString(cfg.broadcastSettings?.liveScoreIframe?.url || '', 2000),
     mobileAdsEnabled: cfg.broadcastSettings?.mobileApp?.adsEnabled !== false,
     mobileSponsorEnabled: cfg.broadcastSettings?.mobileApp?.sponsorEnabled !== false,
     mobileNewsTickerEnabled: cfg.broadcastSettings?.mobileApp?.newsTickerEnabled !== false,
