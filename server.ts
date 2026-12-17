@@ -93,6 +93,21 @@ app.get('/firebase-messaging-sw.js', async (_req: Request, res: Response) => {
   }
 });
 
+// Explicit handler for Monetag verification Service Worker (/sw.js)
+app.get('/sw.js', async (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Service-Worker-Allowed', '/');
+  res.setHeader('Cache-Control', 'no-cache');
+  const pubPath = path.resolve(__dirname, 'public', 'sw.js');
+  const distSwPath = path.resolve(__dirname, 'dist', 'sw.js');
+  try {
+    const content = await fs.readFile(pubPath, 'utf-8');
+    return res.send(content);
+  } catch {
+    return res.sendFile(distSwPath);
+  }
+});
+
 app.use(express.static(path.resolve(__dirname, 'public')));
 
 // CORS & cache control for live data across any mobile data network or origin

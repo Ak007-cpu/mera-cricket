@@ -29,6 +29,7 @@ export default defineConfig(() => {
       tailwindcss(),
       copyAssetsFolderPlugin(),
       VitePWA({
+        filename: 'pwa-sw.js',
         registerType: 'autoUpdate',
         injectRegister: false, // we register public/firebase-messaging-sw.js ourselves (it handles push)
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'],
